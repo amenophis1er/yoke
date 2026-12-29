@@ -126,6 +126,7 @@ describe('the gate, with OpenCode', () => {
 
 describe('what OpenCode is given', () => {
   it('leaves out the user\'s own setup and the project\'s', async () => {
+    for (const name of Object.keys(process.env)) if (name.startsWith('OPENCODE_')) vi.stubEnv(name, undefined); // such as a key in the shell's profile
     const { config, env, seen } = await go([], { systemPrompt: 'Be brief.', model: 'x/y' });
     expect(config.plugins.slice(0, 2)).toEqual(['-*', 'opencode.*']);
     for (const part of ['agent', 'command', 'compatibility', 'formatter', 'shell', 'instruction', 'mcp', 'reference', 'skill']) expect(config.plugins).toContain(`-opencode.config.${part}`);
