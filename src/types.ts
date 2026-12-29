@@ -83,8 +83,8 @@ export interface RunOptions {
   /** the app's own tools */
   tools?: AppTool[];
   /**
-   * MCP servers for this run, by a name of the app's (letters and digits, with `-` between, up to 32). The
-   * agent starts each and stops it with the run; when one does not start, the run ends with an error and the model is asked nothing. The
+   * MCP servers for this run, by a name of the app's (letters and digits, with `-` between, up to 32). Each
+   * is started for the run, and stopped with it; when one does not start, the run ends with an error and the model is asked nothing. The
    * gate is asked about each call, as `mcp__<name>__<tool>` with its full input. That is all that stands before it: a
    * server has the user's rights, and is in no sandbox, Codex's included. The user's own stay off, but in Muse and Antigravity, which start them too. Not with
    * `userSetup`, where one of theirs could have the same name, nor with `readOnly`.

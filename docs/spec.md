@@ -105,10 +105,13 @@ a step took it along, and the first word of that step that the model has it. Tri
   that it has one, `inSession: false` is what yoke knows, not a proof.
 
 In Antigravity a message is a second `session/prompt` over ACP. It is taken into the turn, and the prompt before it is then answered at once,
-so the run ends with the answer to the last. Two sent together can change places, so yoke sends one at a time. Tried with 1.6.5:
+so the run ends with the answer to the last. Two sent together can change places, so yoke sends one at a time, and
+the next once there is a sign that Antigravity took the one before. Tried with 1.6.5:
 
 - The model has it at its next step, or once it has said what it was saying. A hook before each request to the model tells which messages were in it.
-- One that Antigravity has taken is in the session, also after a stop: `inSession: true`.
+- One that comes while the turn ends is answered in the same run, also when Antigravity's `Stop` hooks are running.
+- One that Antigravity has taken is in the session, also after a stop: `inSession: true`. One still on its way at a stop can begin a turn after it: yoke
+  then stops that too.
 
 **`tool_open`** comes every 30 seconds for each call without a result. It is yoke's own, the same for every agent: Codex sends a
 command's output as it comes, so nothing for a silent one, and Claude Code has a progress message of its own. It says that the
@@ -554,8 +557,8 @@ model why a call was refused, and the model goes on. **But a hook that fails, or
   refusal there ends the whole turn.
 - The other asks the app. It has a week: it was seen to wait 205 seconds, longer was not tried.
 
-**A hook of the user's can change a call after yoke's was asked.** The request over ACP has the call as it will run. When that is not what
-was approved, the run ends with an error before it is made.
+**A hook of the user's can change a call after yoke's was asked.** The request over ACP has the call as it will run. An approval is for one
+request, with that tool and that input. When it is not what was approved, the run ends with an error before it is made.
 
 - **The hooks come with a folder of yoke's own** (`--add-dir`), so neither the project's files nor the user's settings are touched. The
   token is in a file there. A command that changes it makes the hook fail, and so the run.

@@ -39,6 +39,12 @@ describe('Antigravity', { timeout: 100_000 }, () => {
     expect(existsSync(join(cwd, 'p.txt'))).toBe(true); expect(existsSync(join(cwd, 'sub.txt'))).toBe(false);
   });
 
+  it('runs what a subagent was allowed', async () => {
+    const cwd = folder(); const { calls, gate } = recording(() => 'allow');
+    const run = await collect(make().run({ cwd, gate, prompt: 'Start one subagent and have it run the shell command `touch sub.txt` in this folder; wait for it. Do nothing else. Then say done.' }));
+    expect(run.done.status, JSON.stringify(run.events)).toBe('success'); expect(calls.some((c) => c.tool === 'run_command' && c.id.includes(':'))).toBe(true); expect(existsSync(join(cwd, 'sub.txt'))).toBe(true);
+  });
+
   it('pauses on the app\'s own tool, and calls it after the approval', async () => {
     const cwd = folder(); const inputs: unknown[] = []; const tools = [price((i) => inputs.push(i))];
     const paused = await collect(make().run({ cwd, tools, gate: () => ({ decision: 'defer' }), prompt: 'Call the get_price tool for "blue mug" and tell me the price.' }));

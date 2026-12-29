@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, normalize } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ask, find, pathWith } from './find.js';
 import { canonical, type Verdict } from './gate.js';
@@ -18,7 +18,7 @@ import type { AgentEnv, AgentModel, Capabilities, Detected, Runner, RunnerOption
 const CAN: Capabilities = { gate: 'every-call', resume: true, hostTools: true, usage: 'tokens', send: true, readOnly: false, mcpServers: true };
 
 type Json = Record<string, unknown>;
-interface HookEvent { hookEventName?: string; conversationId?: string; rootConversationId?: string; cwd?: string; transcriptPath?: string; initialNumSteps?: number; toolCall?: { id?: string; name?: string; args?: Json } }
+interface HookEvent { hookEventName?: string; conversationId?: string; rootConversationId?: string; cwd?: string; transcriptPath?: string; initialNumSteps?: number; fullyIdle?: boolean; toolCall?: { id?: string; name?: string; args?: Json } }
 
 /**
  * What Antigravity calls to run itself: its list of steps, and what its agents say to each other. They do nothing on the
@@ -73,11 +73,14 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
   if (!path) throw new Error('Antigravity is not installed');
 
   // Antigravity starts what the project sets up as the session opens, and asks nobody.
-  const starts = await projectStarts(options.cwd);
-  if (starts && options.gate !== 'ungated' && options.acceptGate === undefined) {
+  let starts = await projectStarts(options.cwd);
+  const refused = (): OpenSession | undefined => {
+    if (!starts || options.gate === 'ungated' || options.acceptGate !== undefined) return undefined;
     emit({ type: 'log', text: `Antigravity would run what ${starts} sets up without asking` });
     return { id: '', gate: 'partial', start: () => Promise.reject(new Error('Antigravity was not started')), used: () => undefined, stop: () => {} };
-  }
+  };
+  const no = refused();
+  if (no) return no;
   if (!options.userSetup && await userStarts(given.env)) emit({ type: 'log', text: 'Antigravity also starts the MCP servers, hooks and plugins that the user has set up: yoke cannot turn them off' });
   if (options.sandbox) emit({ type: 'log', text: 'Antigravity keeps its sandbox as it is: yoke opens only that of Codex' });
 
@@ -88,16 +91,20 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
   let ours = false; // whether Antigravity runs yoke's hooks
   let agentGone = false;
 
-  // Each has its own list of what it offers in the user's folder, by this name: so the same name only for the same tools.
+  // Antigravity writes what each offers in the user's folder, under its name: so the same name only for the same tools.
   const server = `yoke_${mark(options.tools?.map(({ name, description, inputSchema }) => [name, description, inputSchema]))}`;
   const servers = new AppServers(options.mcpServers);
   for (const value of servers.secrets) context.secret(value);
-  const own = [...servers.all.values()].map(({ name, server }) => ({ name, server, as: `yoke_${name.replaceAll('-', '_')}_${mark([name, server.command, server.args])}` }));
+  const named = new Map<string, string>(); // the app's names for its servers, by those Antigravity has
 
   const speech = new Speech(emit);
-  const calls = new Calls(context, speech, () => session, tools && server, new Map(own.map(({ as, name }) => [as, name])), servers);
+  const calls = new Calls(context, speech, () => session, tools && server, named, servers);
   const usage = new UsageCount();
-  const talk = new Talk(messages, (text) => agent.call('session/prompt', { sessionId: session, prompt: [{ type: 'text', text: plain(text) }] }), (text) => { if (!agentGone) emit({ type: 'log', text }); }, () => usage.next());
+  const talk = new Talk(messages, (text) => agent.call('session/prompt', { sessionId: session, prompt: [{ type: 'text', text: plain(text) }] }), {
+    log: (text) => { if (!agentGone) emit({ type: 'log', text }); },
+    next: () => usage.next(),
+    cancel: () => agent.notify('session/cancel', { sessionId: session }),
+  });
 
   const hook = await serveLoopback(async (body) => {
     const event = (body ?? {}) as HookEvent;
@@ -107,15 +114,23 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
       if (event.conversationId === session) talk.answers();
       return { body: await calls.hook(event) };
     }
-    if (known && event.conversationId === session) { ours = true; talk.asks(event.initialNumSteps); }
+    if (known && event.conversationId === session) {
+      ours = true;
+      if (event.hookEventName === 'Stop') { if (event.fullyIdle !== false) talk.idle = true; } else talk.asks(event.initialNumSteps);
+    }
     return { body: {} };
   });
   context.secret(hook.token);
   context.cleanup(hook.close);
 
   // Antigravity says nothing of a server that does not start, and goes on without it: so yoke starts them.
-  const apps = await Promise.all(own.map(async ({ as, name, server }) => ({ as, ...await serveProgram(name, server, { cwd: options.cwd, env: given.env, cleanup: context.cleanup, log: (text) => emit({ type: 'log', text }) }) })));
-  for (const { token } of apps) context.secret(token);
+  const apps = await Promise.all([...servers.all.values()].map(async ({ name, server }) => {
+    const program = await serveProgram(name, server, { cwd: options.cwd, env: given.env, cleanup: context.cleanup, log: (text) => emit({ type: 'log', text }) });
+    context.secret(program.token);
+    const as = `yoke_${name.replaceAll('-', '_')}_${mark([name, program.offers])}`;
+    named.set(as, name);
+    return { as, ...program };
+  }));
 
   // A folder of the workspace, only for its hooks: neither the project nor what the user has set up is changed.
   const folder = await realpath(await mkdtemp(join(tmpdir(), 'yoke-antigravity-'))); // only the user can open it
@@ -128,7 +143,7 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
   // Antigravity lets a call run when a hook fails or takes too long. This one cannot: it makes it ask over ACP too, whatever
   // the user allows, and there yoke lets through only what its own hook did. A refusal of that one comes first.
   const force = { type: 'command', command: `echo ${quoted(JSON.stringify({ decision: 'force_ask' }))}`, timeout: 60 };
-  await writeFile(join(folder, '.agents/hooks.json'), JSON.stringify({ yoke: { PreToolUse: [{ matcher: '*', hooks: [force, run] }], PreInvocation: [{ ...run, timeout: 60 }] } }));
+  await writeFile(join(folder, '.agents/hooks.json'), JSON.stringify({ yoke: { PreToolUse: [{ matcher: '*', hooks: [force, run] }], PreInvocation: [{ ...run, timeout: 60 }], Stop: [{ ...run, timeout: 60 }] } }));
 
   const agent = startRpc(path, ['acp', '--add-dir', folder], { cwd: options.cwd, env: { ...given.env, PATH: pathWith(path, given.env) }, leaves: folder, servers: true }, {
     onLog: (text) => emit({ type: 'log', text }),
@@ -136,6 +151,7 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
     onRequest(method, p) {
       if (method !== 'session/request_permission') throw new Error(`yoke does not answer ${method}`);
       const call = p.toolCall as Update;
+      if (messages.closed) return { outcome: { outcome: 'cancelled' } }; // it is ending: what was allowed before begins no more
       const wrong = p.sessionId === session ? calls.permits(call) : 'of another session';
       const choice = (p.options as { optionId: string; kind: string }[]).find((o) => o.kind === (wrong ? 'reject_once' : 'allow_once'));
       if (wrong) fail(new Error(`Antigravity was about to make a call ${wrong}: ${call.name}`));
@@ -149,7 +165,8 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
       if ((says || does) && talk.begun && !ours) return fail(new Error('Antigravity did not run what yoke needs to check its calls'));
       if (says) { talk.answers(u.messageId); speech.read(u); }
       if (does && !calls.update(u)) fail(new Error(`Antigravity made a call without asking about it: ${u.name}`));
-      if (u.sessionUpdate === 'usage_update') { speech.flush(); usage.read(u); context.counted(); }
+      // Once the prompt that was answered just before is settled: what comes after it is of the next one.
+      if (u.sessionUpdate === 'usage_update') { speech.flush(); queueMicrotask(() => { usage.read(u); context.counted(); }); }
     },
   });
   context.cleanup(agent.close);
@@ -165,6 +182,9 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
     cwd: options.cwd, mcpServers: [...(tools ? [http(server, tools)] : []), ...apps.map((one) => http(one.as, one))],
     ...(options.systemPrompt !== undefined && { _meta: { antigravity: { systemPrompt: { append: options.systemPrompt } } } }),
   };
+  starts ??= await projectStarts(options.cwd); // the app's servers may have taken a while to start
+  const now = refused();
+  if (now) return now;
   const opened = await (options.session === undefined ? agent.call('session/new', place) : agent.call('session/resume', { ...place, sessionId: options.session })).catch((error: Error) => { throw signIn(error.message, given.env) ?? error; });
   const id = options.session ?? String(opened.sessionId);
   // By itself it would use the mode the user chose, which may be one that lets edits and commands through.
@@ -201,8 +221,7 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
     },
     used: () => usage.total,
     async stop() {
-      await talk.settled();
-      agent.notify('session/cancel', { sessionId: id });
+      await talk.stop();
     },
   };
 }
@@ -259,87 +278,123 @@ interface Update {
   toolCallId?: string; name?: string; args?: Json; rawInput?: Json; rawOutput?: unknown; status?: string; _meta?: Json;
 }
 
+interface Prompt { text: string; message?: Message; taken: boolean }
+interface TalkHandlers { log(text: string): void; /** The prompt that was worked on is answered. */ next(): void; /** Asks Antigravity to end its turn. */ cancel(): void }
+
 /**
  * The prompt and the app's messages. Antigravity takes a prompt that comes during a turn into it, and then answers the one
  * before at once: the turn is over with the answer to the last. Two that come together can change places, so each waits until
- * the one before was taken.
+ * there is a sign that the one before was taken: that answer, a request to the model after it, or an answer of its own.
  */
 class Talk {
   begun = false;
+  /** Whether the turn is over, but for its answer: that one then says nothing of a message that has just been sent. */
+  idle = false;
   readonly #waiting: Message[] = [];
+  /** sent and not answered, the oldest first: two at most */
+  readonly #open: Prompt[] = [];
   /** in the session, in the order it has them */
   readonly #taken: string[] = [];
-  /** those the model was given with what it is asked now */
+  /** those the model was given */
+  readonly #asked = new Set<string>();
+  /** and with what it is asked now, so not answered yet */
   #given: string[] = [];
   #step = 0;
-  #open = 0;
-  #answered: () => void = () => {};
-  #sending: Promise<unknown> | undefined;
+  #sending = false;
+  #stopping = false;
+  #last: Json | undefined;
+  readonly #watching: (() => void)[] = [];
   #end!: (answer: Json) => void;
   #fail!: (error: Error) => void;
   private readonly messages: RunContext['messages'];
   private readonly ask: (text: string) => Promise<Json>;
-  private readonly log: (text: string) => void;
-  /** Told as another prompt is worked on. */
-  private readonly next: () => void;
+  private readonly on: TalkHandlers;
 
-  constructor(messages: RunContext['messages'], ask: (text: string) => Promise<Json>, log: (text: string) => void, next: () => void) { this.messages = messages; this.ask = ask; this.log = log; this.next = next; }
+  constructor(messages: RunContext['messages'], ask: (text: string) => Promise<Json>, on: TalkHandlers) { this.messages = messages; this.ask = ask; this.on = on; }
 
   async start(prompt: string): Promise<Json> {
     const over = new Promise<Json>((resolve, reject) => { this.#end = resolve; this.#fail = reject; });
     this.begun = true;
-    void this.#ask(prompt).catch(() => {});
+    this.#prompt({ text: prompt, taken: true });
     this.messages.deliver((message) => { this.#waiting.push(message); void this.#send(); });
     const answer = await over;
-    if (answer.stopReason === 'end_turn') this.messages.answered(this.#taken); // it does not end a turn without having answered them
+    if (answer.stopReason === 'end_turn') this.messages.answered([...this.#asked]); // it does not end a turn without an answer to what it asked
     return answer;
   }
 
-  /** Every prompt is answered. The last to be tells how the run ends. */
-  #ask(text: string, message?: Message): Promise<Json> {
-    this.#open++;
-    const answer = this.ask(text);
-    const settled = (then: () => void, goesOn: boolean) => {
-      this.#open--;
-      this.#answered();
-      if (this.#open || goesOn) return;
-      this.messages.close();
-      then();
-    };
-    // One that comes as the turn ends begins another.
-    answer.then((a) => settled(() => this.#end(a), a.stopReason === 'end_turn' && this.#waiting.length > 0 && !this.messages.closed), (error: Error) => {
-      if (this.#open > 1) this.log(message && !this.#taken.includes(message.id) ? `Antigravity did not take a message: ${error.message}` : `Antigravity failed, and goes on with a message: ${error.message}`);
-      settled(() => this.#fail(error), false);
+  #prompt(prompt: Prompt): void {
+    this.#open.push(prompt);
+    this.ask(prompt.text).then((answer) => {
+      this.#take(prompt);
+      this.#settled(prompt);
+      this.#last = answer;
+      const [next] = this.#open;
+      if (next && answer.stopReason === 'end_turn' && !this.idle) this.#take(next);
+      if (next && this.#stopping) this.on.cancel(); // the first was for the one before
+      this.#over();
+    }, (error: Error) => {
+      this.#settled(prompt);
+      if (!prompt.taken) this.on.log(`Antigravity did not take a message: ${error.message}`);
+      else if (this.#open.length) this.on.log(`Antigravity failed, and goes on with a message: ${error.message}`);
+      else {
+        this.messages.close();
+        this.#fail(error);
+      }
+      this.#over();
     });
-    return answer;
+  }
+
+  #settled(prompt: Prompt): void {
+    this.#open.splice(this.#open.indexOf(prompt), 1);
+    if (prompt.taken) this.on.next();
+  }
+
+  /** The run ends with the last answer, unless one that came as the turn ended begins another. */
+  #over(): void {
+    if (!this.#open.length && this.#last && (this.messages.closed || this.#last.stopReason !== 'end_turn' || !this.#waiting.length)) {
+      this.messages.close();
+      this.#end(this.#last);
+    }
+    this.#changed();
+  }
+
+  #take(prompt: Prompt): void {
+    if (!prompt.message || prompt.taken) return;
+    prompt.taken = true;
+    this.#taken.push(prompt.message.id);
+    this.messages.saved(prompt.message.id);
+    this.#changed();
   }
 
   async #send(): Promise<void> {
     if (this.#sending) return;
+    this.#sending = true;
     while (this.#waiting.length) {
-      // A stop that comes with it comes first.
-      this.#sending = new Promise((resolve) => { setImmediate(resolve); }).then(async () => {
-        const message = this.#waiting.shift()!;
-        if (this.messages.closed) return;
-        const alone = !this.#open;
-        const before = new Promise<boolean>((resolve) => { this.#answered = () => resolve(true); });
-        const refused = this.#ask(message.text, message).then(() => false, () => true);
-        if (!alone && !await Promise.race([refused.then((no) => !no), before])) return;
-        this.next();
-        this.#taken.push(message.id);
-        if (alone) return; // it is in the session once the model is asked
-        this.messages.saved(message.id);
-      });
-      await this.#sending;
+      await new Promise((resolve) => { setImmediate(resolve); }); // a stop that comes with it comes first
+      await this.#ready();
+      if (this.messages.closed) break;
+      const message = this.#waiting.shift()!;
+      this.#prompt({ text: message.text, message, taken: false });
     }
-    this.#sending = undefined;
+    this.#sending = false;
+    if (this.messages.closed) this.#over();
+  }
+
+  #changed(): void { for (const go of this.#watching.splice(0)) go(); }
+
+  /** The one that was sent last is taken, or was refused, and the turn before it is over. */
+  async #ready(): Promise<void> {
+    while (this.#open.length > 1 || this.#open.some((prompt) => !prompt.taken)) await new Promise<void>((resolve) => { this.#watching.push(resolve); });
   }
 
   /** Antigravity asks its model for more, with all it has taken until now. */
   asks(step = 0): void {
+    this.idle = false;
+    if (this.#open[0]) this.#take(this.#open[0]);
     this.#given = [...this.#taken];
+    for (const id of this.#given) this.#asked.add(id);
     this.#step = step;
-    for (const id of this.#given) this.messages.saved(id);
+    if (this.#stopping) this.on.cancel(); // one that it took up after it was told to stop
   }
 
   /** The model has said or done something: `step-7` is its place in the session. */
@@ -348,8 +403,12 @@ class Talk {
     if (this.#given.length && !(step < this.#step)) this.messages.answered(this.#given.splice(0));
   }
 
-  /** The message on its way was taken, or long enough has passed. */
-  async settled(): Promise<void> { await Promise.race([this.#sending, sleep(TAKEN_MS, undefined, { ref: false })]); }
+  /** Not before it has said that it took the message on its way, or long enough has passed. */
+  async stop(): Promise<void> {
+    await Promise.race([this.#ready(), sleep(TAKEN_MS, undefined, { ref: false })]);
+    this.#stopping = true;
+    this.on.cancel();
+  }
 }
 
 /** What the model says, put together from its pieces. */
@@ -376,13 +435,18 @@ class Speech {
   }
 }
 
-/** A tool of the app's own, or of one of its MCP servers. */
-type Whose = 'app' | 'server' | undefined;
+/** A tool of the app's own, or of one of its MCP servers; or of one that has the name of such a server. */
+type Whose = 'app' | 'server' | 'taken' | undefined;
+
+/** Whether the app can be shown what it says, whole: where it runs is told beside it, and what a tool takes is an object. */
+const clear = (name: string, args: Json): boolean => !('cwd' in args) && (name !== 'call_mcp_tool' || args.Arguments === undefined || args.Arguments === null || typeof args.Arguments === 'object' && !Array.isArray(args.Arguments));
 
 /** Antigravity's calls: the gate, asked by the hook, and what the app is told. */
 class Calls {
-  /** What the hook has let through, with its input: a hook of the user's could change it after that. */
+  /** What the hook has let through, whole: a hook of the user's could change it after that. Each is for once. */
   readonly #allowed = new Map<string, string>();
+  /** those that were then let run */
+  readonly #running = new Set<string>();
   readonly #told = new Set<string>();
   readonly #ended = new Set<string>();
   private readonly context: RunContext;
@@ -402,24 +466,28 @@ class Calls {
     const { id: own, name, args = {} } = toolCall ?? {};
     if (typeof own !== 'string' || typeof name !== 'string' || typeof talk !== 'string' || args === null || typeof args !== 'object') return { decision: 'deny', reason: UNCHECKED };
     const id = talk === this.session() ? own : `${talk}:${own}`; // as it is called over ACP
-    if (!this.#internal(name, args, talk, transcriptPath)) {
+    this.#allowed.delete(id);
+    if (!await this.#internal(name, args, talk, transcriptPath)) {
       const { tool, input, of } = this.#shown(name, args, cwd);
       this.#tell(id, tool, input);
-      const verdict = await this.#ask({ id, tool, input }, of);
+      const verdict = clear(name, args) ? await this.#ask({ id, tool, input }, of) : { allow: false as const, reason: UNCHECKED };
       if (!verdict.allow) {
         this.#result(id, verdict.reason, true);
         return { decision: 'deny', reason: verdict.reason };
       }
     }
-    this.#allowed.set(id, canonical(args));
+    this.#allowed.set(id, canonical([name, args]));
     return {};
   }
 
   /** What is wrong with a call that Antigravity asks about before it runs it; nothing when the hook let it through. */
-  permits({ toolCallId, args, rawInput }: Update): string | undefined {
-    const allowed = this.#allowed.get(toolCallId ?? '');
+  permits({ toolCallId: id = '', name, args, rawInput }: Update): string | undefined {
+    const allowed = this.#allowed.get(id);
+    this.#allowed.delete(id);
     if (allowed === undefined) return 'that was not allowed';
-    return allowed === canonical(args ?? rawInput ?? {}) ? undefined : 'that was changed after it was allowed, as a hook can';
+    if (allowed !== canonical([name, args ?? rawInput ?? {}])) return 'that was changed after it was allowed, as a hook can';
+    this.#running.add(id);
+    return undefined;
   }
 
   /** What Antigravity says of a call. False when it ran without having been let through. */
@@ -429,14 +497,14 @@ class Calls {
     const shown = (Array.isArray(content) ? content as { content?: { text?: unknown } }[] : []).flatMap((c) => (typeof c.content?.text === 'string' ? [c.content.text] : [])).join('\n');
     const text = typeof said === 'string' ? said : shown || (rawOutput && Object.keys(rawOutput).length ? JSON.stringify(rawOutput) : '');
     this.#result(id, text, status === 'failed' || typeof code === 'number' && code !== 0);
-    return status === 'failed' || this.#allowed.has(id);
+    return status === 'failed' || this.#running.has(id);
   }
 
   #ask(call: { id: string; tool: string; input: Json }, of: Whose): Promise<Verdict> | Verdict {
     const no = (reason: string): Verdict => ({ allow: false, kind: 'denied', reason });
     // Before it is made: once it is, Antigravity waits 3 minutes for it, and a person can take longer.
     if (of === 'app') return this.context.tools!.before(call);
-    if (of !== 'server' && this.servers.taken(call.tool)) return no(TAKEN);
+    if (of === 'taken' || of !== 'server' && this.servers.taken(call.tool)) return no(TAKEN);
     if (call.tool === 'ask_question') return no(NOBODY);
     if (/^(mcp__?chrome_devtools_|browser_)/.test(call.tool)) return no(NO_BROWSER);
     return this.context.ask(call);
@@ -452,7 +520,7 @@ class Calls {
     }
     if (name !== 'run_command') {
       const server = this.named.get(String(args.ServerName));
-      return { tool: name, input: { ...(typeof args.Path === 'string' && !isAbsolute(args.Path) && { cwd }), ...args, ...(server !== undefined && { ServerName: server }) } };
+      return { tool: name, input: { ...(typeof args.Path === 'string' && !isAbsolute(args.Path) && { cwd }), ...args, ...(server !== undefined && { ServerName: server }) }, ...([...this.named.values()].includes(String(args.ServerName)) && { of: 'taken' }) };
     }
     // Where it runs is part of what is approved. What the model says of it, and how long it waits for it, is not: it words
     // that anew each time, and an approval would not match again.
@@ -460,14 +528,17 @@ class Calls {
     return { tool: name, input: { cwd, ...rest } };
   }
 
-  #internal(name: string, args: Json, talk: string, transcript: string | undefined): boolean {
+  async #internal(name: string, args: Json, talk: string, transcript: string | undefined): Promise<boolean> {
     if (INTERNAL.has(name)) return true;
     if (name === 'manage_task') return ['list', 'status', 'kill'].includes(String(args.Action)); // another one may say something to a command
     if (name !== 'read_file' || typeof args.Path !== 'string') return false;
     // What a tool of the app's takes is read from a list that Antigravity wrote.
     const folder = transcript?.split(`/brain/${talk}/`)[0];
-    return folder !== undefined && folder !== transcript && args.Path === normalize(args.Path)
-      && [...this.named.keys(), ...(this.server === undefined ? [] : [this.server])].some((own) => dirname(args.Path as string) === join(folder, 'mcp', own));
+    const path = args.Path;
+    const own = [...this.named.keys(), ...(this.server === undefined ? [] : [this.server])].find((own) => dirname(path) === join(folder ?? '', 'mcp', own));
+    if (folder === undefined || folder === transcript || own === undefined || path !== normalize(path)) return false;
+    // Not when it is a link to something else.
+    try { return await realpath(path) === join(await realpath(folder), 'mcp', own, basename(path)); } catch { return false; }
   }
 
   #tell(id: string, name: string, input: Json): void {

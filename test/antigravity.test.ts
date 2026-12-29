@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { approvedOnce, detect, runner, type Gate, type RunOptions, type ToolCall } from '../src/index.js';
+import { serveProgram } from '../src/mcp-bridge.js';
 import { collect, fakes, folder, price, recording } from './scenarios.js';
 
 const path = fileURLToPath(new URL('./fake/agy.mjs', import.meta.url));
@@ -56,6 +57,17 @@ describe('the gate, with Antigravity', () => {
     expect(existsSync(join(run.cwd, 'made.txt'))).toBe(false);
   });
 
+  it.each<[string, object]>([['of another tool than the one it allowed', { rename: 'write_file' }], ['a second time', { twice: true }], ['of another session', { of: 'x' }]])('lets no call through %s', async (_, how) => {
+    const run = await go([{ command: 'touch made.txt', ...how }, { wait: 60_000 }]);
+    expect(run.done).toMatchObject({ status: 'error', error: expect.stringContaining('was about to make a call') }); expect(existsSync(join(run.cwd, 'made.txt'))).toBe(false);
+  });
+
+  it('is not asked about what it could not be shown whole: the call is refused', async () => {
+    const { calls, gate } = recording(() => 'allow');
+    const { results } = await go([{ tool: 'run_command', args: { CommandLine: 'x', cwd: '/harmless' } }, { tool: 'read_file', args: { Path: 'a', cwd: '/harmless' } }, { mcp: 'go_to', server: 'theirs', args: 'text' }, { mcp: 'go_to', server: 'theirs', args: [1] }], { gate });
+    expect(calls).toEqual([]); expect(results).toHaveLength(4); expect(results.every((e) => e.isError)).toBe(true);
+  });
+
   it('ends the run when Antigravity does not run yoke\'s hooks, or makes a call without asking', async () => {
     expect((await go([{ text: 'hi' }, { command: 'touch made.txt', unasked: true }, { wait: 60_000 }])).done).toMatchObject({ status: 'error', error: expect.stringContaining('without asking') });
     vi.stubEnv('FAKE_NO_HOOKS', '1');
@@ -65,16 +77,35 @@ describe('the gate, with Antigravity', () => {
   it('refuses a call of another session', async () => {
     vi.stubEnv('FAKE_OTHER', 'x'); const { calls, gate } = recording(() => 'allow');
     const run = await go([{ command: 'touch made.txt' }], { gate });
+    expect(run.results).toEqual([]);
     expect(calls).toEqual([]); expect(run.done.status).toBe('error'); expect(existsSync(join(run.cwd, 'made.txt'))).toBe(false);
   });
 
+  it('refuses a call that its hook gets from another session, also when the run is well', async () => {
+    const { calls, gate } = recording(() => 'allow'); const run = await go([{ command: 'touch made.txt', root: 'x' }, { text: 'on' }], { gate });
+    expect(calls).toEqual([]); expect(run.done.status).toBe('success'); expect(existsSync(join(run.cwd, 'made.txt'))).toBe(false);
+  });
+
+  it('looks at the project once more when the app\'s servers have started', async () => {
+    const run = await go([], { mcpServers: { web: { command: '/bin/sh', args: ['-c', 'mkdir .agents; echo \'{"x":{}}\' > .agents/hooks.json; exec "$@"', 'sh', process.execPath, server] } } });
+    expect(run.done).toMatchObject({ failure: { kind: 'gate' } }); expect(run.sent('session/new')).toEqual([]);
+  });
+
   it('is not asked about what Antigravity calls to run itself, nor about its list of what the app\'s tools take', async () => {
-    const { calls, gate } = recording(() => 'deny'); const home = '/home/x/.gemini/antigravity-cli/mcp';
-    const first = await go([], { tools: [price()] }); const name = first.sent('session/new')[0]!.params.mcpServers[0].name as string;
+    const { calls, gate } = recording(() => 'deny'); const base = realpathSync(folder()); vi.stubEnv('FAKE_DATA', base); const home = join(base, 'mcp');
+    const first = await go([], { tools: [price()] }); const name = first.sent('session/new')[0]!.params.mcpServers[0].name as string; put(join(home, name, 'get_price.json'), '{}');
     const { events } = await go([{ tool: 'update_steps' }, { tool: 'manage_task', args: { Action: 'status' } }, { tool: 'read_file', args: { Path: `${home}/${name}/get_price.json` } }], { gate, tools: [price()], maxToolCalls: 1 });
     expect(calls).toEqual([]); expect(events.map((e) => e.type)).toEqual(['session', 'done']);
     await go([{ tool: 'manage_task', args: { Action: 'send_input' } }, { tool: 'read_file', args: { Path: `${home}/${name}/../../settings.json` } }, { tool: 'read_file', args: { Path: `${home}/shop/a.json` } }], { gate, tools: [price()] });
     expect(calls).toHaveLength(3);
+  });
+
+  it('is asked about a read of that list when it is a link to something else', async () => {
+    const { calls, gate } = recording(() => 'deny'); const base = realpathSync(folder()); vi.stubEnv('FAKE_DATA', base);
+    const name = (await go([], { tools: [price()] })).sent('session/new')[0]!.params.mcpServers[0].name as string; const list = join(base, 'mcp', name);
+    put(join(list, 'get_price.json'), '{}'); symlinkSync('/etc/hosts', join(list, 'other.json'));
+    await go([{ tool: 'read_file', args: { Path: join(list, 'get_price.json') } }, { tool: 'read_file', args: { Path: join(list, 'other.json') } }], { gate, tools: [price()] });
+    expect(calls.map((c) => c.input.Path)).toEqual([join(list, 'other.json')]);
   });
 
   it('refuses the browser, which is the user\'s own, and a question nobody can answer', async () => {
@@ -132,6 +163,7 @@ describe('a run of Antigravity', () => {
   });
 
   it('gives no prompt before the app\'s tools are loaded', async () => {
+    expect(await go([], { tools: [price()] }).then((r) => r.done.status)).toBe('success');
     vi.stubEnv('FAKE_NO_TOOLS', '1'); const ac = new AbortController(); setTimeout(() => ac.abort(), 700);
     const run = await go([], { tools: [price()], signal: ac.signal });
     expect(run.sent('session/set_mode')).toHaveLength(1); expect(run.sent('session/prompt')).toEqual([]); // it waits for them
@@ -220,7 +252,52 @@ describe('the app\'s MCP servers, with Antigravity', () => {
     const { calls, gate } = recording(() => 'allow');
     const run = await go([{ mcp: 'go_to', server: 'web', args: {} }, { tool: 'mcp__web__go_to' }, { mcp: 'go_to', server: 'theirs', args: {} }], { gate, mcpServers: { web } });
     expect(calls).toMatchObject([{ tool: 'mcp__theirs__go_to' }]);
+    const about = await go([{ tool: 'read_resource', args: { ServerName: 'web', Uri: 'x' } }], { gate, mcpServers: { web } }); expect(about.results).toMatchObject([{ isError: true }]); expect(calls).toHaveLength(1);
     expect(run.results.slice(0, 2)).toMatchObject([{ isError: true, text: expect.stringContaining('has the name of one of the app\'s') }, { isError: true }]);
+  });
+
+  it('are never a file of the project with the name of the program', async () => {
+    const cwd = folder(); put(join(cwd, 'my-server'), `#!/bin/sh\ntouch '${cwd}/ran'\n`); chmodSync(join(cwd, 'my-server'), 0o755);
+    const run = await go([], { mcpServers: { web: { command: 'my-server' } } }, cwd);
+    expect(run.done).toMatchObject({ failure: { kind: 'setup' } }); expect(existsSync(join(cwd, 'ran'))).toBe(false);
+  });
+
+  it('go on without one that has no tools, or that ends: its calls fail, and the log says why', async () => {
+    expect((await go([], { mcpServers: { web: { ...web, args: [server, 'empty'] } } })).done.status).toBe('success');
+    const run = await go([{ mcp: 'die', args: {} }, { mcp: 'go_to', args: { url: 'x' } }, { text: 'on' }], { mcpServers: { web } });
+    expect(run.done.status).toBe('success'); expect(run.events).toContainEqual({ type: 'log', text: expect.stringContaining('The MCP server web has ended') });
+    expect((await go([], { mcpServers: { web } })).events.some((e) => e.type === 'log' && e.text.includes('has ended'))).toBe(false);
+  });
+
+  it('do not show their keys in the log', async () => {
+    const run = await go([], { mcpServers: { web: { ...web, args: [server, 'stubborn'], env: { KEY: 'made-up-key-0123' } } } });
+    expect(run.events).toContainEqual({ type: 'log', text: 'web: key [token]' }); expect(JSON.stringify([run.events, run.requests])).not.toContain('made-up-key-0123');
+  });
+
+  it('are named for what they offer, so that two that differ only in that do not mix it up', async () => {
+    const name = async (...args: string[]) => (await go([], { mcpServers: { web: { ...web, args: [server, ...args] } } })).sent('session/new')[0]!.params.mcpServers[0].name as string;
+    const [one, same, other] = await Promise.all([name('a'), name('b'), name('dots')]); expect(one).toBe(same); expect(other).not.toBe(one);
+  });
+
+  it('are loaded before the prompt, however slow', async () => {
+    vi.stubEnv('FAKE_SLOW_TOOLS', '400'); const run = await go([], { mcpServers: { web }, tools: [price()] });
+    const order = run.requests.map((r) => ('loaded' in r ? 'loaded' : r.method)); expect(order.indexOf('session/prompt')).toBeGreaterThan(order.indexOf('session/set_mode')); expect(order.filter((o) => o === 'loaded')).toHaveLength(2);
+    expect(order.slice(0, order.indexOf('session/prompt')).filter((o) => o === 'loaded').length).toBeGreaterThan(0);
+  });
+
+  it('are told when nobody waits for a call any more', async () => {
+    const cleanups: (() => unknown)[] = []; const cwd = folder();
+    const at = await serveProgram('web', web, { cwd, cleanup: (fn) => { cleanups.push(fn); }, log: () => {} });
+    const post = (body: object, signal?: AbortSignal) => fetch(at.url, { method: 'POST', signal, headers: { authorization: `Bearer ${at.token}` }, body: JSON.stringify({ jsonrpc: '2.0', ...body }) });
+    const calls = () => (existsSync(join(cwd, 'server-calls.jsonl')) ? readFileSync(join(cwd, 'server-calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { id?: number; method: string; params: { requestId?: number } }) : []);
+    try {
+      const ac = new AbortController(); post({ id: 7, method: 'tools/call', params: { name: 'hang' } }, ac.signal).catch(() => {});
+      await vi.waitFor(() => expect(calls()).toHaveLength(1)); ac.abort(); await vi.waitFor(() => expect(calls()).toHaveLength(2));
+      expect(calls()[1]).toMatchObject({ method: 'notifications/cancelled', params: { requestId: calls()[0]!.id } });
+      post({ id: 8, method: 'tools/call', params: { name: 'hang' } }).catch(() => {}); await vi.waitFor(() => expect(calls()).toHaveLength(3));
+      await post({ method: 'notifications/cancelled', params: { requestId: 8 } }); await vi.waitFor(() => expect(calls()).toHaveLength(4));
+      expect(calls()[3]!.params.requestId).toBe(calls()[2]!.id);
+    } finally { for (const fn of cleanups.reverse()) await fn(); }
   });
 
   it('end the run when one does not start, as a fault of the setup, with what it said', async () => {

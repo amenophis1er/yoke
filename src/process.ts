@@ -54,7 +54,8 @@ export async function output(command: string, args: string[], options: { cwd: st
 export type OnExit = (exit: { code: number | null; signal: string | null }) => void;
 
 export interface RpcProcess {
-  call(method: string, params?: unknown): Promise<Record<string, unknown>>;
+  /** `sent` is told the id it has, for one that may be cancelled. */
+  call(method: string, params?: unknown, sent?: (id: number) => void): Promise<Record<string, unknown>>;
   notify(method: string, params?: unknown): void;
   /** Settles when the program has ended, with how. An adapter whose turn ends by a notification must watch it. */
   ended: Promise<Error>;
@@ -152,11 +153,12 @@ export function startRpc(command: string, args: string[], options: { cwd: string
   });
 
   return {
-    call: (method, params = {}) => new Promise((resolve, reject) => {
+    call: (method, params = {}, sent) => new Promise((resolve, reject) => {
       if (over) return reject(over);
       const id = ++next;
       waiting.set(id, { resolve, reject });
       write({ id, method, params: params as Record<string, unknown> });
+      sent?.(id);
     }),
     ended: gone,
     notify: (method, params = {}) => write({ method, params: params as Record<string, unknown> }),

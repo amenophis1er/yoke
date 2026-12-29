@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { access, constants } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import type { AgentEnv } from './types.js';
 
 /**
@@ -19,9 +19,12 @@ export async function find(name: string, env: AgentEnv = {}): Promise<string | u
   return undefined;
 }
 
-/** What a program needs in its environment: its own folder in the PATH, where the node it runs on usually is too. */
+/**
+ * What a program needs in its environment: its own folder in the PATH, where the node it runs on usually is too. A bare name says
+ * no folder: `.` would be the project's, whose files would then run.
+ */
 export function pathWith(program: string, env: AgentEnv = {}): string {
-  return ['PATH' in env ? env.PATH : process.env.PATH, dirname(program)].filter(Boolean).join(delimiter);
+  return ['PATH' in env ? env.PATH : process.env.PATH, isAbsolute(program) && dirname(program)].filter(Boolean).join(delimiter);
 }
 
 /** Runs a short command. Never rejects. */

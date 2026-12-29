@@ -33,6 +33,14 @@ describe('the server of the app\'s tools', () => {
     await server.listed;
   });
 
+  it('runs one that was asked about before it was made without asking again, once, and only that very call', async () => {
+    const ran = vi.fn(); const ask = await start([price(ran)]); const input = { product: 'mug' };
+    expect(await server.before({ id: 'a', tool: 'get_price', input })).toEqual({ allow: true }); expect(ran).not.toHaveBeenCalled();
+    await rpc('tools/call', { name: 'get_price', arguments: { product: 'cup' } }); expect(ask).toHaveBeenCalledTimes(2);
+    await rpc('tools/call', { name: 'get_price', arguments: input }); expect(ask).toHaveBeenCalledTimes(2);
+    await rpc('tools/call', { name: 'get_price', arguments: input }); expect(ask).toHaveBeenCalledTimes(3); expect(ran).toHaveBeenCalledTimes(3);
+  });
+
   it('asks before it runs a tool, and does not run a refused one', async () => {
     const ran = vi.fn();
     const ask = await start([price(ran)], { allow: false, kind: 'denied', reason: 'not today' });

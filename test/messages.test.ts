@@ -131,6 +131,60 @@ describe('a message to Muse', () => {
   });
 });
 
+describe('a message to Antigravity', () => {
+  const onHello = (say: (send: (text: string) => string | undefined) => void) => (send: (text: string) => string | undefined, e: RunEvent) => { if (e.type === 'text' && e.text === 'hello') say(send); };
+  const hello = [{ text: 'hello' }, { usage: { inputTokens: 100 } }];
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('that it refuses is unseen, and what the turn used is counted once', async () => {
+    vi.stubEnv('FAKE_REFUSES', '1'); let sent: string | undefined;
+    const run = await go('antigravity', [...hello, { wait: 300 }, { usage: { inputTokens: 150 } }], onHello((send) => { sent = send('x'); }));
+    expect(run.done).toMatchObject({ status: 'success', usage: { inputTokens: 150 }, unseen: [{ id: sent, inSession: false }] }); expect(run.seen).toEqual([]);
+    expect(run.events).toContainEqual({ type: 'log', text: 'Antigravity did not take a message: not now' });
+  });
+
+  it('that it took is in the session when the run is stopped, and one that begins with / is no command', async () => {
+    const ac = new AbortController(); let sent: string | undefined;
+    const run = await go('antigravity', [...hello, { wait: 3000 }], onHello((send) => { sent = send('/plan x'); setTimeout(() => ac.abort(), 300); }), { signal: ac.signal });
+    expect(run.done).toMatchObject({ status: 'stopped', unseen: [{ id: sent, inSession: true }] }); expect(run.wire).toContain('"\u200b/plan x"');
+  });
+
+  it('that is on its way at a stop is waited for, and then stopped too', async () => {
+    const ac = new AbortController(); let sent: string | undefined;
+    vi.stubEnv('FAKE_SLOW', '400'); const run = await go('antigravity', [...hello, { wait: 3000 }], onHello((send) => { sent = send('x'); setTimeout(() => ac.abort(), 50); }), { signal: ac.signal });
+    expect(run.done).toMatchObject({ status: 'stopped', unseen: [{ id: sent, inSession: true }] });
+    vi.stubEnv('FAKE_SLOW', '1500'); const late = new AbortController(); let at = 0;
+    const slow = await go('antigravity', [...hello, { wait: 5000 }], onHello((send) => { send('x'); setTimeout(() => { at = Date.now(); late.abort(); }, 50); }), { signal: late.signal });
+    expect(slow.done.status).toBe('stopped'); expect(Date.now() - at).toBeLessThan(4000); expect(slow.wire.split('session/cancel').length - 1).toBeGreaterThan(1);
+    expect(slow.seen.length + (slow.done.unseen?.length ?? 0)).toBe(1);
+  });
+
+  it('that comes near the end of a turn keeps its place, whenever that is', async () => {
+    vi.stubEnv('FAKE_SLOW', '40');
+    await Promise.all([0, 40, 80, 120, 160, 200].map(async (ms) => {
+      const ids: (string | undefined)[] = [];
+      const run = await go('antigravity', [...hello, { wait: 150 }], onHello((send) => { setTimeout(() => { ids.push(send('one'), send('two')); }, ms); }));
+      const sent = ids.filter(Boolean); expect(run.done.status).toBe('success'); expect(run.seen, String(ms)).toEqual(sent);
+      if (sent.length) expect(run.text, String(ms)).toMatch(/one[^]*two/);
+    }));
+  });
+
+  it('that waits as the turn fails is answered, and the failure is in the log', async () => {
+    let sent: string | undefined; const run = await go('antigravity', [...hello, { wait: 300 }, { fail: 'broken' }], onHello((send) => { sent = send('x'); }));
+    expect(run.done).toMatchObject({ status: 'error', error: 'broken', unseen: [{ id: sent, inSession: true }] });
+  });
+
+  it('that it took, but ended its turn without asking the model, is unseen and in the session', async () => {
+    vi.stubEnv('FAKE_DEAF', '1'); let sent: string | undefined; const run = await go('antigravity', [...hello, { wait: 200 }], onHello((send) => { sent = send('x'); }));
+    expect(run.done).toMatchObject({ status: 'success', unseen: [{ id: sent, inSession: true }] }); expect(run.seen).toEqual([]);
+  });
+
+  it('is told of as soon as the model acts on it', async () => {
+    let sent: string | undefined; const run = await go('antigravity', [...hello, { wait: 200, invoke: true }, { command: 'true' }, { wait: 300 }, { text: 'end' }], onHello((send) => { sent = send('x'); }));
+    const at = run.events.findIndex((e) => e.type === 'message_seen' && e.id === sent); expect(at).toBeGreaterThan(-1); expect(at).toBeLessThan(run.events.findIndex((e) => e.type === 'tool_call'));
+  });
+});
+
 describe('a message to OpenCode', () => {
   const onHello = (say: (send: (text: string) => string | undefined) => void) => (send: (text: string) => string | undefined, e: RunEvent) => { if (e.type === 'text' && e.text === 'hello') say(send); };
   const hello = [{ text: 'hello' }, { thought: 'hm' }];
