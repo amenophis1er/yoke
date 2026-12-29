@@ -36,10 +36,10 @@ export class Messages {
   /** Whether one is on its way: the agent has not said that it is in the session. */
   get waiting(): boolean { return [...this.#unseen.values()].some((m) => !m.inSession); }
 
-  /** The agent has put it in the session. */
-  saved(id: unknown): void {
+  /** The agent has put it in the session, or taken it out again. */
+  saved(id: unknown, yes = true): void {
     const message = this.#unseen.get(id as string);
-    if (message) message.inSession = true;
+    if (message) message.inSession = yes;
   }
 
   /** The model has answered: it had all that was in the session, or only `these` when the agent says which. */

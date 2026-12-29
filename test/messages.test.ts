@@ -145,6 +145,30 @@ describe('a message to OpenCode', () => {
     expect(run.events).toContainEqual({ type: 'log', text: 'OpenCode failed, and goes on with a message: broken' });
   });
 
+  it('that it is taking up as a turn fails is answered in the next', async () => {
+    vi.stubEnv('FAKE_SLOW', '300'); let sent: string | undefined;
+    const run = await go('opencode', [...hello, { wait: 150, fail }], onHello((send) => { sent = send('x'); }));
+    expect(run.done).toMatchObject({ status: 'success' }); expect(run.seen).toEqual([sent]); expect(run.text).toContain('then x');
+  });
+
+  it('that it is still taking up long after a stop begins no other turn', async () => {
+    vi.stubEnv('FAKE_SLOW', '1300'); const ac = new AbortController();
+    const run = await go('opencode', [...hello, { wait: 5000 }], onHello((send) => { send('x'); setTimeout(() => ac.abort(), 100); }), { signal: ac.signal });
+    expect(run.done).toMatchObject({ status: 'stopped' }); expect(run.done.unseen).toHaveLength(1); expect(run.wire).toContain('"interrupted":true');
+  });
+
+  it.each([['never takes up', 'FAKE_DEAF', true], ['drops', 'FAKE_DROPS', false]] as const)('that it %s does not keep the run waiting forever', async (_, how, inSession) => {
+    vi.stubEnv(how, '1'); let sent: string | undefined;
+    const run = await go('opencode', [...hello, { wait: 200 }], onHello((send) => { sent = send('x'); }));
+    expect(run.done).toMatchObject({ status: 'success', unseen: [{ id: sent, inSession }] });
+  });
+
+  it('that comes as the answer reached its length begins another turn, however long that takes', async () => {
+    vi.stubEnv('FAKE_SLOW', '2500'); let sent: string | undefined;
+    const run = await go('opencode', [...hello, { wait: 100, stop: 'max_tokens' }], onHello((send) => { setTimeout(() => { sent = send('x'); }, 90); }));
+    expect(run.done).toMatchObject({ status: 'success' }); expect(run.seen).toEqual([sent]);
+  });
+
   it('that waits as a turn fails, when the next fails too, is an error with the reason of the last', async () => {
     const run = await go('opencode', [...hello, { wait: 200, fail }], onHello((send) => { send('fail'); }));
     expect(run.done).toMatchObject({ status: 'error', error: 'again' });

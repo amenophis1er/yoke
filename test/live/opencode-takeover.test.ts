@@ -20,8 +20,10 @@ const env = () => ({
 /** An app of its own, that can be killed. Its imports end in .js, and are of our .ts files. */
 const sources = `import { registerHooks } from 'node:module';
 registerHooks({ resolve: (name, context, next) => next(name.startsWith('.') && context.parentURL?.endsWith('.ts') ? name.replace(/js$/, 'ts') : name, context) });`;
-const script = (cwd: string) => `import { runner } from ${JSON.stringify(new URL('../../src/index.ts', import.meta.url).href)};
-for await (const e of runner('opencode').run({ cwd: ${JSON.stringify(cwd)}, model: 'fake/m', prompt: 'go', gate: () => ({ decision: 'allow' }) })) ;`;
+const script = (cwd: string, stop = false) => `import { runner } from ${JSON.stringify(new URL('../../src/index.ts', import.meta.url).href)};
+const ac = new AbortController();
+const run = runner('opencode').run({ cwd: ${JSON.stringify(cwd)}, model: 'fake/m', prompt: 'go', gate: () => ({ decision: 'allow' }), signal: ac.signal });
+for await (const e of run) if (e.type === 'tool_call') setTimeout(() => { run.send('server restarted while you were working'); if (${stop}) setTimeout(() => ac.abort(), 500); }, 500);`; // its words are those that get the second command
 /** The sessions OpenCode holds to be interrupted. */
 const interrupted = () => { const db = new DatabaseSync(join(home, 'data/opencode/opencode.db'), { readOnly: true, timeout: 5000 }); try { return db.prepare('select id from session_v2 where time_suspended is not null').all().length; } finally { db.close(); } };
 const freePort = () => new Promise<number>((resolve) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address() as AddressInfo; s.close(() => resolve(port)); }); });
@@ -54,10 +56,13 @@ afterAll(() => {
 });
 
 describe('a session whose app was killed', { timeout: 90_000 }, () => {
-  it('is not gone on with by OpenCode\'s own server, where no gate is asked', async () => {
-    const cwd = folder();
+  it('is not gone on with by OpenCode\'s own server, where no gate is asked, nor is one that was stopped: also with a message that waits', async () => {
+    const cwd = folder(); const other = folder();
+    const stopped = start(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(sources), '--input-type=module', '-e', script(other, true)], other);
+    await new Promise((resolve) => { stopped.on('exit', resolve); }); expect(existsSync(join(other, 'gated.txt'))).toBe(true);
     const app = start(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(sources), '--input-type=module', '-e', script(cwd)], cwd);
     await until(() => existsSync(join(cwd, 'gated.txt')), 30_000);
+    await new Promise((resolve) => setTimeout(resolve, 1500)); // the message is there
     expect(readdirSync(tmp).some((name) => name.startsWith('yoke-opencode-'))).toBe(true);
     app.kill('SIGKILL');
     await new Promise((resolve) => setTimeout(resolve, 4000));
@@ -69,7 +74,7 @@ describe('a session whose app was killed', { timeout: 90_000 }, () => {
     start('opencode', ['serve', '--service'], cwd);
     await until(() => interrupted() === 0, 40_000); // it has tried
     await new Promise((resolve) => setTimeout(resolve, 2000));
-    expect(existsSync(join(cwd, 'ungated.txt'))).toBe(false);
+    for (const at of [cwd, other]) expect(existsSync(join(at, 'ungated.txt'))).toBe(false);
     expect(requests.slice(before)).toEqual([]);
   });
 });

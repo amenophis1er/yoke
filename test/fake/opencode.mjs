@@ -30,7 +30,7 @@ const mine = () => [...servers].filter(([, s]) => s.command?.[0] !== 'empty' && 
 const ctx = {
   app: { version }, location: { directory: process.cwd() },
   tool: { hook: hook('tool'), transform: transform({ remove: (id) => removed.push(id) }), list: async () => mine() },
-  permission: { hook: hook('permission') }, session: { hook: hook('session'), prompt: (m) => add(m), get: async ({ sessionID }) => (sessionID === 'child' ? { parentID: 'ses_1' } : {}) },
+  permission: { hook: hook('permission') }, session: { hook: hook('session'), prompt: (m) => add(m), interrupt: async () => { appendFileSync('requests.jsonl', '{"interrupted":true}\n'); return { interrupted: true }; }, get: async ({ sessionID }) => (sessionID === 'child' ? { parentID: 'ses_1' } : {}) },
   agent: { transform: transform({ list: () => agents, default: () => {}, remove: (id) => agents.splice(agents.findIndex((a) => a.id === id), 1),
     update: (id, change) => { let a = agents.find((x) => x.id === id); if (!a) agents.push(a = { id, permissions: [] }); change(a); } }) },
   mcp: { list: async () => ({ data: [...servers].map(([name, s]) => ({ name, status: state(s) })) }), transform: transform({ set: (name, server) => servers.set(name, server), list: () => [...servers], remove: (name) => servers.delete(name) }) },
@@ -69,10 +69,12 @@ async function call(session, s) {
 let stop; let busy = false; const inbox = []; // what the app said, until the model's next step
 async function add({ sessionID, text, metadata }) {
   if (process.env.FAKE_REFUSES) throw new Error('not now');
+  if (process.env.FAKE_SLOW) await pause(Number(process.env.FAKE_SLOW));
   await hooks['session.prompt']({ sessionID, prompt: { text } });
   appendFileSync('requests.jsonl', `${JSON.stringify({ added: text })}\n`);
   const id = `msg_${++n}`; inbox.push({ id, text }); emit('session.inbox.enqueued', { sessionID, inboxID: id, item: { payload: { text, metadata } } });
-  if (!busy && !process.env.FAKE_DEAF) void again(sessionID);
+  if (process.env.FAKE_DROPS) { inbox.pop(); emit('session.inbox.cancelled', { sessionID, inboxID: id }); }
+  else if (!busy && !process.env.FAKE_DEAF) void again(sessionID);
   return { id };
 }
 const say = (session, messageId, text) => send({ method: 'session/update', params: { sessionId: session, update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } } } });
@@ -85,7 +87,7 @@ const step = (session, word, mute) => {
   if (!mute) say(session, id, text); emit('session.text.ended', { ...at, text });
 };
 /** A turn for a message that came after the last. */
-const again = async (session, mute) => { busy = true; emit('session.execution.started', { sessionID: session }); await pause(20); const bad = inbox.some((m) => m.text === 'fail'); step(session, 'then', mute); busy = false; if (bad) return emit('session.execution.failed', { sessionID: session, error: { message: 'again' } }); emit('session.execution.succeeded', { sessionID: session, finish: 'stop' }); };
+const again = async (session, mute) => { busy = true; emit('session.execution.started', { sessionID: session }); await pause(20); const bad = inbox.some((m) => m.text === 'fail'); step(session, 'then', mute); busy = false; if (bad) return emit('session.execution.failed', { sessionID: session, error: { message: 'again' } }); emit('session.step.ended', { sessionID: session, finish: 'stop' }); emit('session.execution.succeeded', { sessionID: session }); };
 /** What goes on after the turn: each entry is an event, or how long nothing happens. */
 const later = async (session, steps) => { for (const [type, data] of steps) { if (typeof type === 'number') await pause(type); else emit(type, { sessionID: session, ...data }); } };
 async function turn(session, text) {

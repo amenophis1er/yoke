@@ -5,8 +5,8 @@ while on 0.x, a breaking change bumps the minor version.
 
 ## 0.1.1
 
-- **`run.send()` works in OpenCode too**, so in all four agents. A message that OpenCode has not read when the run ends stays in the
-  session, and the model gets it with the next prompt: `unseen` says so with `inSession: true`.
+- **`run.send()` works in OpenCode too**, so in all four agents. One that OpenCode has, but the model has not read when the
+  run ends, stays in the session, and the model gets it with the next prompt: `unseen` says so with `inSession: true`.
 
 ## 0.1.0
 

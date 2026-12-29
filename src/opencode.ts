@@ -104,7 +104,7 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
   const stopping = new Promise<void>((resolve) => { giveUp = resolve; });
   const line = new Line(messages);
 
-  const hook = await serveLoopback(async (body) => {
+  const hook = await serveLoopback(async (body, gone) => {
     const { type, ...m } = (body ?? {}) as Json;
     if (type === 'call') return { body: await calls.ask(m) };
     if (type === 'result') calls.result(m);
@@ -112,14 +112,14 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
     else if (type === 'model') context.about({ model: m.model });
     else if (type === 'empty') emit({ type: 'log', text: `The MCP server ${servers.plain(String(m.name))} gave no tools in 10 seconds: the run goes on without them` });
     else if (type === 'waiting') emit({ type: 'log', text: 'OpenCode has answered, and the run goes on until what it left in the background is done' });
-    else if (type === 'next') return { body: await line.next() };
+    else if (type === 'next') { const body = await line.next(gone); return body && { body }; }
     else if (type === 'message') {
       line.kept(m.id, m.error === undefined);
       if (m.error !== undefined && !messages.closed) emit({ type: 'log', text: `OpenCode did not take a message: ${String(m.error)}` });
-    } else if (type === 'failed') {
-      speech.end();
+    } else if (type === 'lost') messages.saved(m.id, false);
+    else if (type === 'failed') {
       emit({ type: 'log', text: `OpenCode failed, and goes on with a message: ${(m.error as Json | undefined)?.message}` });
-    } else if (type === 'said') { if (String(m.text).trim()) emit({ type: m.kind === 'text' ? 'text' : 'reasoning', text: String(m.text) }); }
+    } else if (type === 'said') { speech.flush(); if (String(m.text).trim()) emit({ type: m.kind === 'text' ? 'text' : 'reasoning', text: String(m.text) }); }
     else if (type === 'seen') {
       speech.before(m.step); // what it said before it got them
       messages.answered(m.ids as unknown[]);
@@ -211,6 +211,7 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
       try { return await turn(); } finally {
         messages.close();
         await Promise.race([line.settled(), agent.ended]);
+        line.end();
       }
     },
     used: () => usage.total,
@@ -228,20 +229,27 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
     try {
       // Marked, and the plugin takes the mark off: on its own, `/name` would run a command and not be sent.
       answer = await agent.call('session/prompt', { sessionId: id, prompt: [{ type: 'text', text: mark + options.prompt }] });
-    } catch (error) { failed = error instanceof Error ? error.message : String(error); }
+    } catch (error) {
+      failed = error instanceof Error ? error.message : String(error);
+      speech.end();
+    }
     const late = () => sleep(OVER_MS, undefined, { ref: false });
     // The answer is that of the first turn. OpenCode's subagents work in the background, and wake it when they are done; so
     // does a message.
-    const working = line.used ? answer?.stopReason !== 'cancelled' : failed === undefined && answer?.stopReason === 'end_turn';
-    const over = await Promise.race([ended, agent.ended.then((error) => { failed ??= error.message; exited = true; }), working ? stopping.then(late) : late()]);
+    const more = () => (line.used ? answer?.stopReason !== 'cancelled' : failed === undefined && answer?.stopReason === 'end_turn');
+    const enough = async () => {
+      if (!more()) await late();
+      if (more()) await stopping.then(late); // also when a message came meanwhile
+    };
+    const over = await Promise.race([ended, agent.ended.then((error) => { failed ??= error.message; exited = true; }), enough()]);
     speech.flush();
     if (over?.how === 'succeeded' && failed !== undefined) { failed = undefined; answer = { stopReason: 'end_turn' }; } // a turn before the last
     if (over?.how === 'failed') failed = over.error?.message || failed || 'OpenCode failed'; // its own words say more
     if (failed !== undefined && over?.error?.type === 'provider.auth') throw new SignInNeeded('OpenCode', 'connect the model\'s provider again with `opencode auth login`', failed, given.env);
     if (failed !== undefined) return { status: /^provider\.(rate-limit|quota)$/.test(String(over?.error?.type)) ? 'limit' : 'error', error: failed, exited: exited && !over };
-    if (working && over?.how !== 'succeeded') return { status: 'stopped' };
-    if (over?.finish === 'length') answer = { stopReason: 'max_tokens' };
-    else if (over?.finish === 'stop') answer = { stopReason: 'end_turn' };
+    if (more() && over?.how !== 'succeeded') return { status: 'stopped' };
+    if (over?.how !== 'succeeded') { /* what its last step said is not how it ended */ } else if (over.finish === 'length') answer = { stopReason: 'max_tokens' };
+    else if (over.finish === 'stop') answer = { stopReason: 'end_turn' };
     switch (answer?.stopReason) {
       case 'end_turn': return { status: 'success' };
       case 'cancelled': return { status: 'stopped' };
@@ -258,6 +266,7 @@ class Line {
   #more: () => void = () => {};
   #given = 0;
   #answered = 0;
+  #over = false;
   #all: () => void = () => {};
   private readonly messages: RunContext['messages'];
 
@@ -265,12 +274,16 @@ class Line {
 
   add(message: Message): void { this.#waiting.push(message); this.#more(); }
 
-  /** Never answers once no more are taken: the connection ends with the run. */
-  async next(): Promise<Message> {
-    while (!this.#waiting.length || this.messages.closed) await new Promise<void>((resolve) => { this.#more = resolve; });
+  /** Nothing when the run is over, or when the plugin is no longer there to get it. */
+  async next(gone: AbortSignal): Promise<Message | undefined> {
+    gone.addEventListener('abort', () => this.#more());
+    while (!this.#over && !gone.aborted && (!this.#waiting.length || this.messages.closed)) await new Promise<void>((resolve) => { this.#more = resolve; });
+    if (this.#over || gone.aborted) return undefined;
     this.#given++;
     return this.#waiting.shift()!;
   }
+
+  end(): void { this.#over = true; this.#more(); }
 
   /** OpenCode has it in the session's inbox, where also the next run finds it, or refused it. */
   kept(id: unknown, yes: boolean): void {
@@ -278,7 +291,7 @@ class Line {
     if (++this.#answered === this.#given) this.#all();
   }
 
-  get used(): boolean { return this.#given > 0; }
+  get used(): boolean { return this.#given > 0 || this.#waiting.length > 0; }
 
   /** Whether there are more than the plugin had taken. */
   ahead(taken: number): boolean { return this.#given > taken || (this.#waiting.length > 0 && !this.messages.closed); }

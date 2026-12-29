@@ -150,18 +150,18 @@ export default {
             }
           } else {
             turn = how === 'started' ? undefined : { session, how, finish, error: data.error };
-            clearTimeout(silent);
-            // With a message in the inbox OpenCode begins another turn after one that failed. If not, that was the end.
-            if (how === 'failed' && unread.size) {
-              mute = true;
-              await quietly({ type: 'failed', error: data.error });
-              if (turn) silent = setTimeout(() => { unread.clear(); void settle(); }, 3000);
-            }
-            if (!hearing) { hearing = true; void hear().catch(() => {}); }
+            if (how === 'started') { finish = undefined; clearTimeout(silent); silent = undefined; }
+            if (how === 'interrupted') cut = true;
+            // With a message in the inbox OpenCode begins another turn after one that failed.
+            if (how === 'failed' && (adding || unread.size)) { mute = true; await quietly({ type: 'failed', error: data.error }); }
+            if (!hearing) { hearing = true; void hear(); }
           }
         } else if (type === 'session.inbox.enqueued' && data.item.payload?.metadata?.yoke) unread.set(data.inboxID, data.item.payload.metadata.yoke);
         else if (type === 'session.inbox.delivered' && unread.has(data.inboxID)) {
           read.push(unread.get(data.inboxID));
+          unread.delete(data.inboxID); gone.add(data.inboxID);
+        } else if (type === 'session.inbox.cancelled' && unread.has(data.inboxID)) {
+          await quietly({ type: 'lost', id: unread.get(data.inboxID) });
           unread.delete(data.inboxID); gone.add(data.inboxID);
         } else if (type === 'session.inbox.enqueued') {
           const { childID, shellID, jobID } = data.item.payload?.metadata ?? {};
@@ -180,18 +180,24 @@ export default {
     let adding = false;
     let hearing = false;
     let silent;
+    let cut = false; // interrupted while one was added
     let mute = false; // its client is told nothing of a turn that follows one that failed
     const hear = async () => {
       for (;;) {
-        const { id, text } = await tell({ type: 'next' });
+        let next;
+        try { next = await tell({ type: 'next' }); } catch { await pause(250); continue; }
+        const { id, text } = next;
+        if (id === undefined) return; // the run is over
         taken++;
         adding = true;
+        cut = false;
         let error;
         try {
           // It would begin another turn, of a run that is over.
           if (turn && (turn.how === 'interrupted' || turn.how === 'failed' && !unread.size)) throw new Error('its turn is over');
           const item = await ctx.session.prompt({ sessionID: main, text, delivery: 'steer', metadata: { yoke: id } });
           if (!gone.has(item.id)) unread.set(item.id, id); // its event may come later
+          if (cut) await ctx.session.interrupt({ sessionID: main, resume: false }); // the run was stopped meanwhile: no other turn
         } catch (e) { error = e?.message ?? String(e); }
         await quietly({ type: 'message', id, error });
         adding = false;
@@ -201,7 +207,10 @@ export default {
     let said;
     const settle = async () => {
       if (!turn) return;
-      if (turn.how !== 'interrupted' && unread.size || turn.how === 'succeeded' && adding) return; // it goes on with those
+      if (turn.how !== 'interrupted' && (adding || unread.size)) { // it goes on with those, and if not, that was the end
+        if (!adding) silent ??= setTimeout(() => { unread.clear(); void settle(); }, 3000);
+        return;
+      }
       if (turn.how !== 'succeeded' || !work.size) await quietly({ type: 'over', ...turn, taken });
       else if (!said) { said = true; await quietly({ type: 'waiting' }); }
     };

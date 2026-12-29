@@ -70,7 +70,7 @@ It counts calls and not turns, because the agents count turns differently, Codex
 call. The one over the limit is refused, whatever the gate would say, and the run ends with `limit`. `limitedBy` tells it from a
 limit of the agent or the account, on `done` and in the trace. Left out, there is none. A limit on cost is not there: Codex reports none, and the others only an estimate.
 
-**`run.send(text)`** says something to the agent while it works, in Codex, Claude Code and Muse. Each message has one of three ends, so
+**`run.send(text)`** says something to the agent while it works, in all four agents. Each message has one of three ends, so
 that an app neither loses one nor gives it twice: it is not taken (`undefined`: the run is over, ending or paused); the model
 answered after it had it (`message_seen`); or the run ended first, and `done.unseen` names it. There, `inSession` says whether the
 agent had already written it in the session, where the next run finds it. Tried on 2026-12-28 with the real agents and a scripted
@@ -101,6 +101,8 @@ a step took it along, and the first word of that step that the model has it. Tri
 - **After a stop** a message would begin another turn. So yoke gives none any more, and waits for the one on its way before it interrupts.
 - **When a turn fails with a message in the inbox, OpenCode begins another with it.** The run waits for that one, and ends as it does. ACP says nothing
   of what the model says there, so yoke's plugin tells it.
+- **When OpenCode does nothing with one** for 3 seconds after a turn, the run ends all the same. When it has not said within a second of a stop
+  that it has one, `inSession: false` is what yoke knows, not a proof.
 
 **`tool_open`** comes every 30 seconds for each call without a result. It is yoke's own, the same for every agent: Codex sends a
 command's output as it comes, so nothing for a silent one, and Claude Code has a progress message of its own. It says that the
