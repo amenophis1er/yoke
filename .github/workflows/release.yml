@@ -1,0 +1,72 @@
+# Publishes to npm when a version tag is pushed:
+#
+#   (bump version in package.json, add the release to CHANGELOG.md, merge)
+#   git tag v0.1.1 && git push origin v0.1.1
+#
+# Auth: npm trusted publishing (OIDC), so no token is stored here. It is set on npmjs.com, in the package's settings:
+# repository amenophis1er/yoke, workflow release.yml, with `npm publish` allowed. A package has settings only once it
+# exists, so its first version is published by hand; its tag then only makes the GitHub release.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  # What installs and runs other people's code has no right to publish.
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The tag is on main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME is not on main. Merge first, then tag main."; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: The tag matches package.json
+        run: |
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          [ "${GITHUB_REF_NAME#v}" = "$PKG_VERSION" ] || { echo "::error::Tag $GITHUB_REF_NAME != package.json $PKG_VERSION"; exit 1; }
+      - run: npm ci
+      - run: npm run check
+      - run: npm pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: '*.tgz'
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the GitHub release
+      id-token: write # npm trusted publishing and provenance
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # its npm must be 11.5.1 or later, for trusted publishing
+          registry-url: https://registry.npmjs.org
+      - name: Publish, unless this version is on npm already
+        run: |
+          if npm view "@amenophis1er/yoke@${GITHUB_REF_NAME#v}" version 2>/dev/null | grep -q .; then
+            echo "already on npm"
+          else
+            npm publish ./*.tgz --ignore-scripts
+          fi
+      - run: gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
