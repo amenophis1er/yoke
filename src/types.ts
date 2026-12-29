@@ -69,7 +69,7 @@ export interface AgentModel {
   id: string;
   /** for people. OpenCode gives none: it is the id again. */
   name: string;
-  /** The one a run without `model` uses. On none when the agent does not say: OpenCode never does. With
+  /** The one a run without `model` uses. On none when the agent does not say: OpenCode and Antigravity never do. With
    * `userSetup`, Claude Code uses the model of the user's settings instead, when they chose one. */
   isDefault?: true;
 }
@@ -86,7 +86,7 @@ export interface RunOptions {
    * MCP servers for this run, by a name of the app's (letters and digits, with `-` between, up to 32). The
    * agent starts each and stops it with the run; when one does not start, the run ends with an error and the model is asked nothing. The
    * gate is asked about each call, as `mcp__<name>__<tool>` with its full input. That is all that stands before it: a
-   * server has the user's rights, and is in no sandbox, Codex's included. The user's own stay off, but in Muse, which starts them too. Not with
+   * server has the user's rights, and is in no sandbox, Codex's included. The user's own stay off, but in Muse and Antigravity, which start them too. Not with
    * `userSetup`, where one of theirs could have the same name, nor with `readOnly`.
    */
   mcpServers?: Record<string, McpServer>;
@@ -105,7 +105,7 @@ export interface RunOptions {
   maxToolCalls?: number;
   /**
    * Load what the user has set up for themselves in the agent: MCP servers, plugins, skills. Off when left out, so that
-   * an app behaves the same on every machine; but Muse starts their MCP servers whenever the app gives it tools. With it, what they have set up runs as they set it up, without the gate:
+   * an app behaves the same on every machine; but Muse starts their MCP servers whenever the app gives it tools, and Antigravity always starts what they have set up. With it, what they have set up runs as they set it up, without the gate:
    * their MCP servers are started, for one. The gate is still asked about each call the agent makes.
    */
   userSetup?: boolean;
@@ -115,7 +115,7 @@ export interface RunOptions {
    * more is asked about a second time, with `outsideSandbox: true`. Allowed, it can write anywhere, but
    * has the network only with `network` here, and no sandbox of its own. What the user's own Codex rules allow stays in the sandbox too, unless `userSetup`
    * is on: they are then followed, without that second question, and a command allowed outside has no sandbox at all. A run whose sandbox is not as asked ends with an error.
-   * Claude Code and OpenCode have no sandbox to open; for Muse it changes nothing, and a `log` says so.
+   * Claude Code and OpenCode have no sandbox to open; for Muse and Antigravity it changes nothing, and a `log` says so.
    */
   sandbox?: SandboxOpenings;
   /**
@@ -157,19 +157,19 @@ export interface Detected {
   signedIn: boolean;
   can: Capabilities;
 }
-export type AgentId = 'claude-code' | 'codex' | 'opencode' | 'muse';
+export type AgentId = 'claude-code' | 'codex' | 'opencode' | 'muse' | 'antigravity';
 
 export interface RunnerOptions {
   /** the agent's program, as detect() gives it; left out, it is looked for */
   path?: string;
   /**
-   * Codex and Muse: a Node program, for an app whose own cannot run a script (a single-file binary, or Electron with that turned
+   * Codex, Muse and Antigravity: a Node program, for an app whose own cannot run a script (a single-file binary, or Electron with that turned
    * off).
    */
   node?: string;
   /**
-   * The app, as the agent's maker is told: OpenAI asks each app to name itself. Codex and Claude Code pass it on; OpenCode
-   * and Muse are told, and what they do with it is not known to be more. Left out, it is `yoke`.
+   * The app, as the agent's maker is told: OpenAI asks each app to name itself. Codex and Claude Code pass it on; OpenCode,
+   * Muse and Antigravity are told, and what they do with it is not known to be more. Left out, it is `yoke`.
    */
   app?: AppInfo;
   /**

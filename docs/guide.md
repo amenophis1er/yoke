@@ -47,7 +47,7 @@ at them is written per agent. The one above is an example, not protection: a fil
 | `tool_call`, `tool_result` | what it wants to do, also when that is then refused, and what came of it |
 | `tool_open` | every 30 seconds for a call without a result yet: it is still open. A long command says nothing else |
 | `message_seen` | the agent has the message you sent while it works |
-| `usage` | what the run has used so far, for a budget. Codex, OpenCode and Muse say it as they work, Claude Code when it has answered |
+| `usage` | what the run has used so far, for a budget. all but Claude Code say it as they work, Claude Code when it has answered |
 | `log` | a line from the agent's program or from yoke |
 | `done` | always last: `success`, `waiting_approval`, `stopped`, `limit` or `error`, with the usage |
 
@@ -67,23 +67,25 @@ Abort the `signal` you gave it, or leave the loop. With `await using run = …`,
 `id` as `model` in the options of `run()`. Left out, the agent uses its own default.
 
 The list is what the user's sign-in gives. In OpenCode it is all the providers it can use, with ids such as
-`deepseek/deepseek-flash`, and without names or a default.
+`deepseek/deepseek-flash`, and without names or a default. Antigravity does not say its default either.
 
 ## What the agent loads by itself
 
-**The user's MCP servers, plugins and skills are not loaded**, unless you pass `userSetup: true`. Two agents always read some of
+**The user's MCP servers, plugins and skills are not loaded**, unless you pass `userSetup: true`. Three agents always read some of
 the user's setup:
 
 - Codex reads the user's own `AGENTS.md` and subagent roles.
 - Muse reads the user's own rules and memory, `~/.claude/CLAUDE.md` included. It also starts the user's MCP servers whenever you
   give it tools or MCP servers of your own.
+- Antigravity reads the user's own rules and skills, and starts the user's MCP servers, hooks and plugins. yoke cannot turn them off.
 
 **The project's own instructions are not loaded** (`CLAUDE.md`, `AGENTS.md`). Put what the agent must know in `systemPrompt`. Again
-two agents read some of them:
+three agents read some of them:
 
 - OpenCode reads an `AGENTS.md` in a subfolder it works in.
 - Muse reads the memory committed in the project. With tools or MCP servers of yours, it also reads the project's instructions
   and skills.
+- Antigravity reads the project's `AGENTS.md`, `GEMINI.md`, rules and skills, in any folder.
 
 ## Say something while it works
 
@@ -101,7 +103,7 @@ same run. For each message, exactly one of these happens:
 - **Its id is in `unseen` of the `done` event**: the run ended first. With `inSession: true` the agent finds it when the session
   goes on, so do not send it again. With `false`, do.
 
-All four agents can do this. When a turn fails while a message waits, Claude Code and OpenCode go on with it: the run then ends as that
+All five agents can do this. When a turn fails while a message waits, Claude Code and OpenCode go on with it: the run then ends as that
 last turn does, and a `log` event has the failure.
 
 ## Ask a person, and go on later
@@ -143,7 +145,8 @@ runner('codex').run({ prompt: 'What does the blue mug cost?', cwd: '/path/to/pro
 ```
 
 They run in your app, and the gate is asked about them too, with `call.source === 'app'`. In Muse they
-[need a folder you trust](#muse).
+[need a folder you trust](#muse), and in Antigravity each call has
+[3 minutes](#antigravity).
 
 ## Give the agent an MCP server
 
@@ -151,7 +154,7 @@ They run in your app, and the gate is asked about them too, with `call.source ==
 runner('codex').run({ …, mcpServers: { playwright: { command: 'npx', args: ['@playwright/mcp@latest'], env: { … } } } });
 ```
 
-It is for one run, in all four agents. The agent starts the server, and stops it with the run.
+It is for one run, in all five agents. The agent starts the server, and stops it with the run; for Antigravity yoke does.
 
 **Your gate is all that stands before it.** It is asked about each call, as `mcp__playwright__browser_navigate`, with the whole
 input. But the server has the user's rights, and is not in the agent's sandbox.
@@ -162,8 +165,8 @@ input. But the server has the user's rights, and is not in the agent's sandbox.
   run ends or is stopped, yoke ends it.
 - The model gets the server's images. Your `tool_result` event has only a word for them.
 - `mcpServers` does not go with `userSetup`, nor with `readOnly`.
-- The user's own servers stay off, except in Muse, which starts them too. There, one with the same name as yours has its calls
-  refused.
+- The user's own servers stay off, except in Muse and Antigravity, which start them too. There, one with the same name as yours has
+  its calls refused.
 
 ## Choose the account, and what the agent can see
 
@@ -254,15 +257,16 @@ The [README](../README.md#the-agents) says which version of each agent yoke was 
 yoke never updates an agent, nor itself.
 
 yoke looks for the agent's program itself. To choose which one it runs, give its `path` in the options of `runner()`. An app whose own
-program cannot run a script, such as a single-file binary, also gives a Node program there for Codex and Muse, as `node`.
+program cannot run a script, such as a single-file binary, also gives a Node program there for Codex, Muse and
+Antigravity, as `node`.
 
 For Claude Code, yoke runs the installed `claude`, never the copy that comes with the SDK. `npm install --omit=optional` leaves that
 copy out, along with any other optional package.
 
 ## What to know before you rely on it
 
-- **Allowing a command allows all it does.** Claude Code and OpenCode have no sandbox here: it runs with the user's own rights. Codex
-  and Muse have one, which helps but is not a guarantee.
+- **Allowing a command allows all it does.** Claude Code, OpenCode and Antigravity have no sandbox here: it runs with the user's own
+  rights. Codex and Muse have one, which helps but is not a guarantee.
 - **A setup by the machine's administrator can weaken the gate.** yoke checks before it sends the prompt, and ends the run with an
   error, unless the app accepts that with `acceptGate: 'partial'`.
 - **Windows is not supported yet.** yoke has not been tried there, and could leave an agent's own commands running.
@@ -283,9 +287,20 @@ copy out, along with any other optional package.
 - **Muse can save what it is told to the user's own memory**, for later sessions in any project. Refuse its tool `add_memory` if your
   app does not want that.
 
+### Antigravity
+
+- **In a project that has it start something, a run is refused**, unless you pass `acceptGate: 'partial'`: Antigravity would start it
+  without asking. That is any hook, MCP server, plugin, agent or workflow in the project's `.agents`, up to the top of the repository, and a
+  `.gemini/config.json`.
+- **A call to one of your tools or MCP servers has 3 minutes**, then Antigravity goes on without its answer. The time your gate takes
+  does not count.
+- **It cannot use its browser here.** That is the user's own Chrome, with their sign-ins, so yoke refuses it.
+- **A hook of the user's can change a call after your gate allowed it.** yoke sees that, and ends the run before the call is made.
+- What your tools and servers offer is also written in `~/.gemini/antigravity-cli/mcp`, by Antigravity, and stays there. No key is in it.
+
 ## Linux
 
-Checked on Ubuntu 26.04. Claude Code and OpenCode need nothing more.
+Checked on Ubuntu 26.04, but for Antigravity, which was tried on macOS only. Claude Code and OpenCode need nothing more.
 
 **Codex needs `bubblewrap`**: `sudo apt install bubblewrap`. Ubuntu 24.04 needs
 [one more step](https://learn.chatgpt.com/docs/sandboxing). Without it, on Ubuntu, Codex's sandbox does not start and its commands

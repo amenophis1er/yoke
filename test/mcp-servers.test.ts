@@ -17,7 +17,7 @@ describe('the app\'s MCP servers', () => {
   });
 
   it('are only for the agents that take them, and not with what would undo them', () => {
-    for (const id of ['claude-code', 'codex', 'opencode', 'muse'] as const) expect(start(id, web)).not.toThrow();
+    for (const id of ['claude-code', 'codex', 'opencode', 'muse', 'antigravity'] as const) expect(start(id, web)).not.toThrow();
     const open = createRunner({ id: 'other', can: { ...runner('muse', { path: '/x' }).can, mcpServers: false }, open: () => Promise.reject(new Error('no')), models: async () => [] });
     const other = (mcpServers: RunOptions['mcpServers']) => () => open.run({ cwd: '/', gate: 'ungated', prompt: '', mcpServers });
     expect(other(web)).toThrow(expect.objectContaining({ code: 'no_mcp_servers' })); expect(other({})).not.toThrow();

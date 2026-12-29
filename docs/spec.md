@@ -70,7 +70,7 @@ It counts calls and not turns, because the agents count turns differently, Codex
 call. The one over the limit is refused, whatever the gate would say, and the run ends with `limit`. `limitedBy` tells it from a
 limit of the agent or the account, on `done` and in the trace. Left out, there is none. A limit on cost is not there: Codex reports none, and the others only an estimate.
 
-**`run.send(text)`** says something to the agent while it works, in all four agents. Each message has one of three ends, so
+**`run.send(text)`** says something to the agent while it works, in all five agents. Each message has one of three ends, so
 that an app neither loses one nor gives it twice: it is not taken (`undefined`: the run is over, ending or paused); the model
 answered after it had it (`message_seen`); or the run ended first, and `done.unseen` names it. There, `inSession` says whether the
 agent had already written it in the session, where the next run finds it. Tried on 2026-12-28 with the real agents and a scripted
@@ -103,6 +103,12 @@ a step took it along, and the first word of that step that the model has it. Tri
   of what the model says there, so yoke's plugin tells it.
 - **When OpenCode does nothing with one** for 3 seconds after a turn, the run ends all the same. When it has not said within a second of a stop
   that it has one, `inSession: false` is what yoke knows, not a proof.
+
+In Antigravity a message is a second `session/prompt` over ACP. It is taken into the turn, and the prompt before it is then answered at once,
+so the run ends with the answer to the last. Two sent together can change places, so yoke sends one at a time. Tried with 1.6.5:
+
+- The model has it at its next step, or once it has said what it was saying. A hook before each request to the model tells which messages were in it.
+- One that Antigravity has taken is in the session, also after a stop: `inSession: true`.
 
 **`tool_open`** comes every 30 seconds for each call without a result. It is yoke's own, the same for every agent: Codex sends a
 command's output as it comes, so nothing for a silent one, and Claude Code has a progress message of its own. It says that the
@@ -171,10 +177,10 @@ that an app can ask its user to update, or say that a version is not tested yet.
 does not look up the latest: the agents are the user's, and yoke is a dependency of the app.
 
 **Models.** `models()` gives what the agent itself lists, for a model picker: Claude Code's `supportedModels()`, `model/list` of
-Codex and Muse, `opencode models`. No prompt is sent and no session is opened. The agent is started in the temporary folder, so a project's
+Codex and Muse, `opencode models`, `agy models`. No prompt is sent and no session is opened. The agent is started in the temporary folder, so a project's
 own settings do not count. The default is what a run without `model` uses: in Codex and Muse the user's own choice when they made one,
 in Claude Code its own, since yoke leaves the user's settings out (with `userSetup` their choice counts, and is not shown here).
-OpenCode does not say. What a provider sells beyond that, with a key, is byok's.
+OpenCode and Antigravity do not say. What a provider sells beyond that, with a key, is byok's.
 
 ## How each agent is driven
 
@@ -184,6 +190,7 @@ OpenCode does not say. What a provider sells beyond that, with a key, is byok's.
 | Codex | `codex app-server` (JSON-RPC over stdio), with its own tools, and its `PreToolUse` hook as the gate | yes |
 | OpenCode | `opencode acp` (Agent Client Protocol), with a small plugin of yoke's as the gate | yes |
 | Muse | `muse serve` (its own protocol, JSON-RPC over stdio), with its `PreToolUse` hook as the gate | yes |
+| Antigravity | `agy acp` (Agent Client Protocol), with its `PreToolUse` hook as the gate and its permission requests as a second lock | 0.2.0 |
 
 **The app's own tools** are served by yoke itself, as an MCP server on loopback behind a random token, for the length of
 the run. The gate is asked inside that server, so no agent can skip it for those tools.
@@ -211,6 +218,8 @@ and a small server (`test/live/mcp-servers.test.ts`), new session and one that g
 - Muse starts the servers with the turn, after the prompt is in the session, and gives each 30 seconds (measured, 1.5.5). When one
   fails, it asks no model. It takes servers only in a folder it trusts, with what that brings: see Muse below.
   A server of the user's with the name of one of the app's could be taken for it at the gate: its calls are refused.
+- Antigravity says nothing of a server that does not start, and goes on without it. So yoke starts them itself, and gives Antigravity each over
+  loopback, as the app's own tools. It waits until Antigravity has asked for their tools before the prompt.
 - When a server has two tools whose names differ only in a character an agent does not take, such as `go.to` and `go_to`, the gate can be shown
   the name of the one for the other in OpenCode and Muse. In Codex and Claude Code none of the two, or only the one shown, can run.
 
@@ -391,7 +400,7 @@ process that stops the agent when the app is gone.
 - **The user's own setup leaks in, and can bypass the gate.** Their global instructions, MCP servers and memory load by
   default. In Claude Code all of it can be turned off. In Codex the hook is asked in spite of the user's rules, and MCP
   servers, plugins and hooks can be turned off, but not its global instructions. In OpenCode all of it can. In Muse the user's
-  hooks can, but not their MCP servers once the app gives tools or servers, nor plugins.
+  hooks can, but not their MCP servers once the app gives tools or servers, nor plugins. In Antigravity nothing of it can.
 
 ### Claude Code at the gate
 
@@ -533,12 +542,50 @@ but the gate decides. What Muse still asks outside of a call is refused.
   the end; they are in the usage.
 - `detect()` asks `account/read` and looks at its state only.
 
+### Antigravity at the gate
+
+Checked on 2026-12-29 with Antigravity 1.6.5, on macOS. An older one has the gate `partial`. All of it was tried with the real one, by running it.
+
+**Its `PreToolUse` hook is asked about every call**: commands, reads, edits, web, MCP tools, and all that of its subagents. It tells the
+model why a call was refused, and the model goes on. **But a hook that fails, or takes too long, lets the call through.** So there are two:
+
+- One only answers `force_ask`. Then Antigravity asks over ACP too, whatever the user has allowed in it. yoke says yes there only to what
+  its own hook let through. When that hook failed, the answer is no, and the run ends with an error. ACP alone would not do as the gate: a
+  refusal there ends the whole turn.
+- The other asks the app. It has a week: it was seen to wait 205 seconds, longer was not tried.
+
+**A hook of the user's can change a call after yoke's was asked.** The request over ACP has the call as it will run. When that is not what
+was approved, the run ends with an error before it is made.
+
+- **The hooks come with a folder of yoke's own** (`--add-dir`), so neither the project's files nor the user's settings are touched. The
+  token is in a file there. A command that changes it makes the hook fail, and so the run.
+- When the model answers and yoke's hooks did not run, or a call ran without having been let through, the run is an error.
+- `session/set_mode` with `default`: by itself a session has the mode the user chose, which may let edits through.
+- **It starts what a project sets up, and asks nobody**: hooks, MCP servers and plugins in `.agents`, `.agent`, `_agents` or `_agent`, in
+  the folder and each one above it up to the repository's, and what a `.gemini/config.json` leads to. An agent or a workflow of the project's can
+  bring more. So the gate is then `partial`, and when the app does not accept that, yoke refuses the run before Antigravity is started.
+- **It always starts what the user has set up**, in `~/.gemini/config`. No way to leave that out was found; a `log` says so.
+- **It always reads instructions**: the project's `AGENTS.md`, `GEMINI.md`, `.agents/rules` and skills, and the user's own.
+- **A call to an MCP server is given up after 180 seconds**, whatever the server sends meanwhile. So the gate is asked about the app's own
+  tools in the hook, before the call is made, and only the tool's own work counts.
+- It writes what a server offers in the user's folder, under the server's name, and its model reads it there. yoke's names have a mark of
+  what is offered, so that two runs do not mix theirs up and the same tools make one folder. Those reads are not asked about.
+- **Its browser is the user's own Chrome.** yoke refuses it, and `ask_question`, which nobody can answer.
+- The app is not asked about what Antigravity calls to run itself: its list of steps, messages between its agents, and looking at a
+  command it started or stopping it. Typing into one is asked about.
+- The gate is not shown the summary the model gives of a command, nor how long it will wait for it: both change each time, and an approval
+  would not match again.
+- `/name` at the start of a prompt runs a command of Antigravity's own. yoke puts a character of no width before it.
+- Its turn ends once its subagents and background commands have.
+- It has a sandbox, off by default. yoke leaves it as the user set it.
+- `detect()` runs `agy login --status` and looks only at whether it went well.
+
 ## Terms
 
-Read on 2026-12-27. This is a developer's reading and not legal advice; terms change, so read them again before an app
+Read on 2026-12-27, Google's on 2026-12-29. This is a developer's reading and not legal advice; terms change, so read them again before an app
 ships.
 
-**What an app does, to be within all four:**
+**What an app does, to be within all of them:**
 
 - It runs the agent the user installed, unmodified, with the user's own sign-in, on their machine or one only they control.
 - One person's sign-in works for that person only: never for another user, a team or the app's customers.
@@ -593,6 +640,10 @@ through a user's plan itself.
 which is what yoke runs, and not on behalf of third parties. They forbid reverse engineering, so what is written here comes from
 its documentation, its own `--help` and schema, and from running it. They were not read for an app that is sold: ask Meta first.
 
+**Antigravity.** Google's [terms](https://antigravity.google/terms) and [FAQ](https://antigravity.google/docs/faq) let the unmodified CLI be run by
+other programs, through [ACP](https://antigravity.google/docs/cli/acp) and its [hooks](https://antigravity.google/docs/hooks), with the user's own
+sign-in. They forbid using that sign-in's tokens in anything else, which yoke never sees. They were not read for an app that is sold.
+
 **Names and logos.** The first three allow plain words such as "runs Codex". [OpenAI](https://openai.com/brand/) and Anthropic
 do not allow their names or logos in the app's own name or logo, or anything that looks like an endorsement. OpenCode has
 ["Works with OpenCode" badges](https://opencode.ai/brand); a project with "opencode" in its name must say that it is not
@@ -620,6 +671,6 @@ Steps 1 to 5 are done, on macOS.
 2. The contract, the app's tools server, the gate with pause, and the six scenarios as a test suite with a fake agent.
 3. Codex, with the cases in "Codex at the gate" as tests.
 4. Claude Code, checked against that earlier engine.
-5. OpenCode. Muse came after it.
+5. OpenCode. Muse came after it, then Antigravity.
 6. Apps move to yoke, each only once it loses nothing.
 7. Linux and a container, then Windows.

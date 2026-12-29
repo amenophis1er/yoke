@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { message, type Verdict } from './gate.js';
+import { canonical, message, type Verdict } from './gate.js';
 import { serveLoopback, type Loopback } from './loopback.js';
 import type { AppTool, RunEvent } from './types.js';
 
@@ -10,6 +10,8 @@ const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 export interface ToolsServer extends Loopback {
   /** settles once an agent has asked for the list of tools */
   listed: Promise<void>;
+  /** Asks about a call before the agent makes it, for one that does not wait long for a call: when it then comes, it runs without being asked about again. */
+  before: Ask;
 }
 
 /** How long an agent has to ask for the app's tools before it is given the prompt. */
@@ -33,6 +35,12 @@ interface RpcMessage { id?: string | number | null; method?: string; params?: Re
 export async function serveTools(tools: AppTool[], ask: Ask, signal: AbortSignal): Promise<ToolsServer> {
   let seen!: () => void;
   const listed = new Promise<void>((resolve) => { seen = resolve; });
+  const allowed: string[] = []; // those asked about before they were made, once for each
+  const before: Ask = async (call) => {
+    const verdict = await ask(call);
+    if (verdict.allow) allowed.push(canonical([call.tool, call.input]));
+    return verdict;
+  };
 
   const server = await serveLoopback(async (body, gone) => {
     if (body === undefined) return { status: 400, body: failure(null, -32700, 'not JSON') };
@@ -70,8 +78,12 @@ export async function serveTools(tools: AppTool[], ask: Ask, signal: AbortSignal
 
   async function call(tool: AppTool, input: Record<string, unknown>, stop: AbortSignal): Promise<object> {
     const result = (text: string, isError: boolean) => ({ content: [{ type: 'text', text }], isError });
-    const verdict = await ask({ id: randomUUID(), tool: tool.name, input });
-    if (!verdict.allow) return result(verdict.reason, true);
+    const at = allowed.indexOf(canonical([tool.name, input]));
+    if (at >= 0) allowed.splice(at, 1);
+    else {
+      const verdict = await ask({ id: randomUUID(), tool: tool.name, input });
+      if (!verdict.allow) return result(verdict.reason, true);
+    }
     // The answer can come after the agent has gone: nobody is waiting for the call any more.
     if (stop.aborted) return result('The call was cancelled.', true);
     try {
@@ -82,7 +94,7 @@ export async function serveTools(tools: AppTool[], ask: Ask, signal: AbortSignal
     }
   }
 
-  return { ...server, listed };
+  return { ...server, listed, before };
 }
 
 const failure = (id: string | number | null, code: number, text: string) => ({ jsonrpc: '2.0', id, error: { code, message: text } });

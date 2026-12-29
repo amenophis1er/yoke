@@ -5,7 +5,7 @@
  *   npm run example:failover                                  the agents of this machine, in order
  *   npm run example:failover -- codex:no-such-model claude-code   these; the first fails, so you see it move on
  *
- * Each is an agent (claude-code, codex, opencode or muse), and a model after `:` if you want one. It is one short turn on your
+ * Each is an agent (claude-code, codex, opencode, muse or antigravity), and a model after `:` if you want one. It is one short turn on your
  * own account. It needs Node 22.18 or later, which runs TypeScript as it is.
  */
 import { mkdtemp, rm } from 'node:fs/promises';

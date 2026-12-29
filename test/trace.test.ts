@@ -150,7 +150,7 @@ describe('each agent', () => {
     return traces.at(-1) as RunTraceEnd;
   };
   it.each<[AgentId, string, string, string]>([
-    ['claude-code', 'claude', '2.1.358', 'claude-x'], ['codex', 'codex', '0.180.0', 'gpt-x'], ['opencode', 'opencode', '2.5.1', 'p/m/1'], ['muse', 'muse', '1.5.5', 'muse-x'],
+    ['claude-code', 'claude', '2.1.358', 'claude-x'], ['codex', 'codex', '0.180.0', 'gpt-x'], ['opencode', 'opencode', '2.5.1', 'p/m/1'], ['muse', 'muse', '1.5.5', 'muse-x'], ['antigravity', 'agy', '1.6.5', 'gem-a'],
   ])('gives its version, its model, and how its program ended: %s', async (id, file, agentVersion, model) => {
     const [fine, died] = await Promise.all([go(id, file, []), go(id, file, [{ exit: 9 }])]);
     expect(fine).toMatchObject({ agent: id, ok: true, agentVersion, model });

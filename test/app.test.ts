@@ -16,11 +16,12 @@ const app = { name: 'my-app', title: 'My App', version: '1.2.0-beta.1' };
 afterEach(() => vi.unstubAllEnvs());
 
 it('gives each agent the app\'s name, and Codex still says its own version', async () => {
-  const [codex, claude, opencode, muse] = await Promise.all([run('codex', 'codex', app), run('claude-code', 'claude', app), run('opencode', 'opencode', app), run('muse', 'muse', app)]);
-  expect([codex, claude, opencode, muse].map((r) => r.done.status)).toEqual(['success', 'success', 'success', 'success']);
+  const [codex, claude, opencode, muse, agy] = await Promise.all([run('codex', 'codex', app), run('claude-code', 'claude', app), run('opencode', 'opencode', app), run('muse', 'muse', app), run('antigravity', 'agy', app)]);
+  expect([codex, claude, opencode, muse, agy].map((r) => r.done.status)).toEqual(Array(5).fill('success'));
   expect(told(muse.read('requests.jsonl'))).toEqual({ ...app, name: 'my_app' }); // it takes no dash
   expect(told(codex.read('requests.jsonl'))).toEqual(app);
   expect(told(opencode.read('requests.jsonl'))).toEqual(app);
+  expect(told(agy.read('requests.jsonl'))).toEqual(app);
   expect(JSON.parse(claude.read('app.json'))).toBe('my-app/1.2.0-beta.1');
 });
 

@@ -27,7 +27,7 @@ it('says it of every agent', async () => {
 });
 
 it('is what the README says', () => {
-  const names = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', muse: 'Muse' };
+  const names = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', muse: 'Muse', antigravity: 'Antigravity' };
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   for (const [id, version] of Object.entries(TESTED)) expect(readme).toContain(`| ${names[id as keyof typeof names]} | ${version} |`);
 });

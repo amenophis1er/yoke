@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { detect, runner, type AgentEnv, type AgentId } from '../src/index.js';
 import { collect } from './scenarios.js';
 
-const AGENTS: [AgentId, string][] = [['claude-code', 'claude'], ['codex', 'codex'], ['opencode', 'opencode'], ['muse', 'muse']];
+const AGENTS: [AgentId, string][] = [['claude-code', 'claude'], ['codex', 'codex'], ['opencode', 'opencode'], ['muse', 'muse'], ['antigravity', 'agy']];
 let own: string;
 beforeEach(() => {
   own = mkdtempSync(join(realpathSync(tmpdir()), 'yoke-env-')); vi.stubEnv('TMPDIR', own);

@@ -115,7 +115,7 @@ export function scenarios(name: string, make: () => Runner, timeout = 100_000, m
 /** A folder with a stand-in for every agent, for the PATH: detect() would otherwise start those of this machine. */
 export function fakes(): string {
   const bin = folder();
-  for (const name of ['claude', 'codex', 'opencode', 'muse']) symlinkSync(fileURLToPath(new URL(`./fake/${name}.mjs`, import.meta.url)), join(bin, name));
+  for (const name of ['claude', 'codex', 'opencode', 'muse', 'agy']) symlinkSync(fileURLToPath(new URL(`./fake/${name}.mjs`, import.meta.url)), join(bin, name));
   return bin;
 }
 

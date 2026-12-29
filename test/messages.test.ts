@@ -7,8 +7,8 @@ import { Messages } from '../src/messages.js';
 import { fakeRunner } from './fake/runner.js';
 import { folder } from './scenarios.js';
 
-const file = { 'claude-code': 'claude', codex: 'codex', muse: 'muse', opencode: 'opencode' };
-const all = ['claude-code', 'codex', 'muse', 'opencode'] as const;
+const file = { 'claude-code': 'claude', codex: 'codex', muse: 'muse', opencode: 'opencode', antigravity: 'agy' };
+const all = ['claude-code', 'codex', 'muse', 'opencode', 'antigravity'] as const;
 /** Runs the steps, saying each message as the run reaches its moment. */
 async function go(id: keyof typeof file, steps: object[], say: (send: (text: string) => string | undefined, event: RunEvent) => void, options: Partial<RunOptions> = {}) {
   const path = fileURLToPath(new URL(`./fake/${file[id]}.mjs`, import.meta.url)); const cwd = folder();
@@ -21,7 +21,7 @@ async function go(id: keyof typeof file, steps: object[], say: (send: (text: str
 }
 
 describe.each(all)('a message during a run, with %s', (id) => {
-  const first = id === 'codex' ? { item: { type: 'agentMessage', id: 'a', text: 'hello' } } : { text: 'hello', ...(id === 'opencode' && { thought: 'hm' }) }; // it is told once something else is said
+  const first = id === 'codex' ? { item: { type: 'agentMessage', id: 'a', text: 'hello' } } : { text: 'hello', ...(id === 'opencode' && { thought: 'hm' }), ...(id === 'antigravity' && { usage: {} }) }; // it is told once something else is said
   const command = id === 'opencode' ? { tool: 'shell', input: { command: 'true' } } : { command: 'true' };
   const onHello = (say: (send: (text: string) => string | undefined) => void) => (send: (text: string) => string | undefined, e: RunEvent) => { if (e.type === 'text' && e.text === 'hello') say(send); };
 

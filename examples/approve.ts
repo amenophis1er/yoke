@@ -2,7 +2,7 @@
  * An agent that pauses for a person: it wants to write a file, you say yes or no, and it goes on in the same session.
  *
  *   npm run example:approve                      the first agent that is signed in
- *   npm run example:approve -- codex             that one: claude-code, codex, opencode or muse
+ *   npm run example:approve -- codex             that one: claude-code, codex, opencode, muse or antigravity
  *   npm run example:approve -- opencode <model>  with that model; left out, the agent's own choice
  *
  * It is two or more short turns on your own account. It needs Node 22.18 or later, which runs TypeScript as it is.

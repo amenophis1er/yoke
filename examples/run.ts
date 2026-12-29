@@ -2,7 +2,7 @@
  * Runs an agent of this machine once, on a small task in a temporary folder, and shows what the app sees.
  *
  *   npm run example                      the first agent that is signed in
- *   npm run example -- codex             that one: claude-code, codex, opencode or muse
+ *   npm run example -- codex             that one: claude-code, codex, opencode, muse or antigravity
  *   npm run example -- opencode <model>  with that model; left out, the agent's own choice
  *
  * It is a short turn on your own account. It needs Node 22.18 or later, which runs TypeScript as it is.

@@ -1,3 +1,4 @@
+import { antigravity, detectAntigravity } from './antigravity.js';
 import { claudeCode, detectClaudeCode } from './claude-code.js';
 import { codex, detectCodex } from './codex.js';
 import { detectMuse, muse } from './muse.js';
@@ -10,7 +11,7 @@ export * from './types.js';
 /** The agents installed on this machine. `env`: as in the runner's options, to ask about the sign-in of another account. */
 export async function detect(options: { env?: AgentEnv } = {}): Promise<Detected[]> {
   const env = variables(options.env);
-  return (await Promise.all([detectClaudeCode(env), detectCodex(env), detectOpenCode(env), detectMuse(env)])).filter((found) => found !== undefined);
+  return (await Promise.all([detectClaudeCode(env), detectCodex(env), detectOpenCode(env), detectMuse(env), detectAntigravity(env)])).filter((found) => found !== undefined);
 }
 
 /** The runner of an agent. */
@@ -20,6 +21,7 @@ export function runner(id: AgentId, given: RunnerOptions = {}): Runner {
   if (id === 'codex') return codex(options);
   if (id === 'opencode') return openCode(options);
   if (id === 'muse') return muse(options);
+  if (id === 'antigravity') return antigravity(options);
   throw new YokeError('invalid_options', `no such agent: ${String(id)}`);
 }
 

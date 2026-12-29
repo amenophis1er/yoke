@@ -16,11 +16,12 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); rmSync(own, { recurs
 it('gives the models of each agent, all of them, with its default', async () => {
   expect(await models('codex', 'codex')).toEqual([{ id: 'gpt-a', name: 'A', isDefault: true }, { id: 'gpt-b', name: 'B' }]);
   expect(await models('muse', 'muse')).toEqual([{ id: 'muse-a', name: 'A', isDefault: true }, { id: 'muse-b', name: 'B' }]);
+  expect(await models('antigravity', 'agy')).toEqual([{ id: 'gem-a', name: 'Gem A' }, { id: 'gem-b', name: 'Gem B' }]);
   expect(await models('claude-code', 'claude')).toEqual([{ id: 'default', name: 'Default', isDefault: true }, { id: 'opus', name: 'Opus' }]);
   expect(await models('opencode', 'opencode')).toEqual([{ id: 'p/m/1', name: 'p/m/1' }, { id: 'q/n', name: 'q/n' }]);
 });
 
-it.each<[AgentId, string]>([['claude-code', 'claude'], ['codex', 'codex'], ['opencode', 'opencode'], ['muse', 'muse']])('starts it outside of any project, without the user\'s setup, and leaves nothing running: %s', async (id, name) => {
+it.each<[AgentId, string]>([['claude-code', 'claude'], ['codex', 'codex'], ['opencode', 'opencode'], ['muse', 'muse'], ['antigravity', 'agy']])('starts it outside of any project, without the user\'s setup, and leaves nothing running: %s', async (id, name) => {
   const asked = join(own, 'asked.sh');
   writeFileSync(asked, `#!/bin/sh\npwd -P > '${own}/cwd'; echo $$ > '${own}/pid'; env | grep '^OPENCODE_' > '${own}/env'; echo "$*" > '${own}/args'\nexec '${process.execPath}' '${fake(name)}' "$@"\n`);
   chmodSync(asked, 0o755);
@@ -43,7 +44,7 @@ it.each<[AgentId, string, string]>([['codex', 'codex', 'gpt-b'], ['muse', 'muse'
   expect((await models(id, name)).some((m) => m.isDefault)).toBe(false);
 });
 
-it.each<AgentId>(['claude-code', 'codex', 'opencode', 'muse'])('rejects when the program does not start, or ends: %s', async (id) => {
+it.each<AgentId>(['claude-code', 'codex', 'opencode', 'muse', 'antigravity'])('rejects when the program does not start, or ends: %s', async (id) => {
   await expect(runner(id, { path: '/nowhere/agent' }).models()).rejects.toThrow();
   await expect(runner(id, { path: '/usr/bin/false' }).models()).rejects.toThrow();
 });
@@ -51,7 +52,7 @@ it.each<AgentId>(['claude-code', 'codex', 'opencode', 'muse'])('rejects when the
 const soon = (ms: number) => { const at = AbortSignal.timeout; vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => at.call(AbortSignal, ms)); };
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-it.each<AgentId>(['claude-code', 'codex', 'opencode', 'muse'])('gives up on an agent that does not answer, and stops it even when it will not: %s', async (id) => {
+it.each<AgentId>(['claude-code', 'codex', 'opencode', 'muse', 'antigravity'])('gives up on an agent that does not answer, and stops it even when it will not: %s', async (id) => {
   soon(700);
   const deaf = join(own, 'deaf.mjs');
   writeFileSync(deaf, `#!${process.execPath}\nimport { writeFileSync } from 'node:fs';\nprocess.on('SIGTERM', () => {}); setInterval(() => {}, 1000); writeFileSync(${JSON.stringify(join(own, 'pid'))}, String(process.pid));\n`);

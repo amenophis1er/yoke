@@ -3,6 +3,15 @@
 All notable changes to this package. It follows [semantic versioning](https://semver.org);
 while on 0.x, a breaking change bumps the minor version.
 
+## 0.2.0
+
+- **Antigravity is the fifth agent**: Google's `agy`, 1.6.5 or later, as `runner('antigravity')`. It does what the others do: the gate on
+  every call, your own tools and MCP servers, messages while it works, sessions that go on, models. Tried on macOS only.
+  - Its browser is refused, and a call to one of your tools or servers has 3 minutes.
+  - It always starts the MCP servers, hooks and plugins the user has set up in it. A project that has its own is refused, unless
+    you pass `acceptGate: 'partial'`.
+- `AgentId` has a new value, `'antigravity'`, and `detect()` can give it: check a `switch` that must cover them all.
+
 ## 0.1.1
 
 - **`run.send()` works in OpenCode too**, so in all four agents. One that OpenCode has, but the model has not read when the

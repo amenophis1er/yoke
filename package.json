@@ -1,7 +1,7 @@
 {
   "name": "@amenophis1er/yoke",
-  "version": "0.1.1",
-  "description": "One import to run the coding agents already installed on a machine: Claude Code, Codex, OpenCode, Muse.",
+  "version": "0.2.0",
+  "description": "One import to run the coding agents already installed on a machine: Claude Code, Codex, OpenCode, Muse, Antigravity.",
   "keywords": [
     "ai",
     "agents",
@@ -10,6 +10,7 @@
     "codex",
     "opencode",
     "muse",
+    "antigravity",
     "agent-client-protocol",
     "mcp",
     "human-in-the-loop",
