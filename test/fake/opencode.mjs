@@ -66,14 +66,14 @@ async function call(session, s) {
   if (!s.silent) await hooks['tool.execute.after']({ ...e, ...result });
 }
 
-let stop; let busy = false; const inbox = []; // what the app said, until the model's next step
+let stop; let busy = false; let added = 0; const inbox = []; // what the app said, until the model's next step
 async function add({ sessionID, text, metadata }) {
   if (process.env.FAKE_REFUSES) throw new Error('not now');
-  if (process.env.FAKE_SLOW) await pause(Number(process.env.FAKE_SLOW));
+  if (process.env.FAKE_SLOW && !(process.env.FAKE_SLOW_FROM > ++added)) await pause(Number(process.env.FAKE_SLOW));
   await hooks['session.prompt']({ sessionID, prompt: { text } });
   appendFileSync('requests.jsonl', `${JSON.stringify({ added: text })}\n`);
   const id = `msg_${++n}`; inbox.push({ id, text }); emit('session.inbox.enqueued', { sessionID, inboxID: id, item: { payload: { text, metadata } } });
-  if (process.env.FAKE_DROPS) { inbox.pop(); emit('session.inbox.cancelled', { sessionID, inboxID: id }); }
+  if (process.env.FAKE_DROPS) { inbox.pop(); emit('session.inbox.cancelled', { sessionID, inboxID: id }); await pause(50); }
   else if (!busy && !process.env.FAKE_DEAF) void again(sessionID);
   return { id };
 }
@@ -91,6 +91,7 @@ const again = async (session, mute) => { busy = true; emit('session.execution.st
 /** What goes on after the turn: each entry is an event, or how long nothing happens. */
 const later = async (session, steps) => { for (const [type, data] of steps) { if (typeof type === 'number') await pause(type); else emit(type, { sessionID: session, ...data }); } };
 async function turn(session, text) {
+  if (process.env.FAKE_REJECTS) throw new Error('prompt refused');
   if (process.env.FAKE_BROKEN) { emit('broken'); await pause(50); }
   const prompt = { sessionID: session, prompt: { text } }; await hooks['session.prompt'](prompt);
   busy = true; emit('session.execution.started', { sessionID: session });

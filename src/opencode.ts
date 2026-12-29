@@ -118,6 +118,7 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
       if (m.error !== undefined && !messages.closed) emit({ type: 'log', text: `OpenCode did not take a message: ${String(m.error)}` });
     } else if (type === 'lost') messages.saved(m.id, false);
     else if (type === 'failed') {
+      speech.end();
       emit({ type: 'log', text: `OpenCode failed, and goes on with a message: ${(m.error as Json | undefined)?.message}` });
     } else if (type === 'said') { speech.flush(); if (String(m.text).trim()) emit({ type: m.kind === 'text' ? 'text' : 'reasoning', text: String(m.text) }); }
     else if (type === 'seen') {
@@ -229,14 +230,11 @@ async function open(context: RunContext, given: RunnerOptions): Promise<OpenSess
     try {
       // Marked, and the plugin takes the mark off: on its own, `/name` would run a command and not be sent.
       answer = await agent.call('session/prompt', { sessionId: id, prompt: [{ type: 'text', text: mark + options.prompt }] });
-    } catch (error) {
-      failed = error instanceof Error ? error.message : String(error);
-      speech.end();
-    }
+    } catch (error) { failed = error instanceof Error ? error.message : String(error); }
     const late = () => sleep(OVER_MS, undefined, { ref: false });
     // The answer is that of the first turn. OpenCode's subagents work in the background, and wake it when they are done; so
     // does a message.
-    const more = () => (line.used ? answer?.stopReason !== 'cancelled' : failed === undefined && answer?.stopReason === 'end_turn');
+    const more = () => (line.used || (failed === undefined && line.waits) ? answer?.stopReason !== 'cancelled' : failed === undefined && answer?.stopReason === 'end_turn');
     const enough = async () => {
       if (!more()) await late();
       if (more()) await stopping.then(late); // also when a message came meanwhile
@@ -291,7 +289,9 @@ class Line {
     if (++this.#answered === this.#given) this.#all();
   }
 
-  get used(): boolean { return this.#given > 0 || this.#waiting.length > 0; }
+  /** The plugin has had one, so it tells how the run ends. */
+  get used(): boolean { return this.#given > 0; }
+  get waits(): boolean { return this.#waiting.length > 0; }
 
   /** Whether there are more than the plugin had taken. */
   ahead(taken: number): boolean { return this.#given > taken || (this.#waiting.length > 0 && !this.messages.closed); }
@@ -344,7 +344,7 @@ class Speech {
     if (retry) this.emit({ type: 'log', text: `OpenCode tries again (${retry.attempt}): ${retry.error?.message}` });
     if (u.sessionUpdate !== 'agent_message_chunk' && u.sessionUpdate !== 'agent_thought_chunk') return;
     const type = u.sessionUpdate === 'agent_message_chunk' ? 'text' : 'reasoning';
-    if (this.#ended) return;
+    if (this.#ended && u.messageId !== this.#message) return;
     if (type !== this.#type || u.messageId !== this.#message) this.flush();
     this.#type = type;
     this.#message = u.messageId;
@@ -354,8 +354,8 @@ class Speech {
   /** All that is not of this message. */
   before(message: unknown): void { if (message !== this.#message) this.flush(); }
 
-  /** From here on yoke's plugin tells what it says. */
-  end(): void { this.flush(); this.#ended = true; }
+  /** From here on yoke's plugin tells what it says. The last of what it was saying may still come. */
+  end(): void { this.#ended = true; }
 
   flush(): void {
     const text = this.#text;

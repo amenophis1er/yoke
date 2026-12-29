@@ -163,6 +163,24 @@ describe('a message to OpenCode', () => {
     expect(run.done).toMatchObject({ status: 'success', unseen: [{ id: sent, inSession }] });
   });
 
+  it('sent before the run is read does not keep it waiting when OpenCode refuses the prompt', async () => {
+    vi.stubEnv('FAKE_REJECTS', '1'); let sent: string | undefined;
+    const run = await go('opencode', hello, (send, e) => { if (e.type === 'session') sent = send('x'); });
+    expect(run.done).toMatchObject({ status: 'error', error: 'prompt refused', unseen: [{ id: sent, inSession: false }] });
+  });
+
+  it('that waits as a later turn fails: what the next says is told once', async () => {
+    vi.stubEnv('FAKE_SLOW', '300'); vi.stubEnv('FAKE_SLOW_FROM', '2');
+    const run = await go('opencode', [...hello, { wait: 100 }], onHello((send) => { setTimeout(() => { send('fail'); send('x'); }, 85); }));
+    expect(run.done).toMatchObject({ status: 'success' }); expect(run.seen).toHaveLength(2); expect(run.text.match(/then x/g)).toHaveLength(1);
+  });
+
+  it('that comes while it does nothing with the one before does not keep the run waiting forever either', { timeout: 15_000 }, async () => {
+    vi.stubEnv('FAKE_DEAF', '1'); vi.stubEnv('FAKE_SLOW', '2500'); vi.stubEnv('FAKE_SLOW_FROM', '2'); const ids: (string | undefined)[] = [];
+    const run = await go('opencode', [...hello, { wait: 200 }], onHello((send) => { ids.push(send('x')); setTimeout(() => ids.push(send('y')), 1500); }));
+    expect(run.done).toMatchObject({ status: 'success', unseen: ids.map((id) => ({ id, inSession: true })) });
+  });
+
   it('that comes as the answer reached its length begins another turn, however long that takes', async () => {
     vi.stubEnv('FAKE_SLOW', '2500'); let sent: string | undefined;
     const run = await go('opencode', [...hello, { wait: 100, stop: 'max_tokens' }], onHello((send) => { setTimeout(() => { sent = send('x'); }, 90); }));

@@ -120,6 +120,12 @@ describe.each<Scripted>(['codex', 'claude-code', 'muse', 'opencode'])('a message
     await a.go(undefined, { session: run.session, prompt: 'zulu' }); expect(a.asked).toHaveLength(3); expect(times(a.asked.at(-1)!.said, '"alpha"')).toBe(1);
   });
 
+  it.runIf(id === 'opencode')('that waits as a later turn fails: each answer is told once', async () => {
+    const a = await setup(({ n }) => (n === 0 ? { say: 'first', wait: 300 } : n === 1 ? { wait: 1200, fail: true } : { say: 'third' }));
+    const run = await a.go((e, send) => { if (e.type === 'session') { later(200, () => send('alpha')); later(1100, () => send('bravo')); } });
+    expect(run.done, JSON.stringify(run.events)).toMatchObject({ status: 'success' }); expect(run.text).toEqual(['first', 'third']); expect(run.seen).toHaveLength(2);
+  });
+
   it.runIf(id === 'opencode')('that waits as the app is killed is given along with the next prompt', async () => {
     const a = await setup(({ said }) => (said.includes('zulu') ? { say: 'zulu it is' } : shell(id, 'sleep 20')));
     const app = join(a.cwd, 'app.ts');
