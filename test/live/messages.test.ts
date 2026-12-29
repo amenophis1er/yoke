@@ -1,6 +1,6 @@
 // Messages to an agent while it works, with the real agents and a model that is a script: no account, no tokens.
 import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { RunEvent, RunOptions } from '../../src/index.js';
@@ -11,7 +11,7 @@ const closes: (() => void)[] = [];
 afterEach(() => { for (const close of closes.splice(0)) close(); });
 const times = (text: string, word: string) => text.split(word).length - 1;
 
-describe.each<Scripted>(['codex', 'claude-code', 'muse'])('a message to the real %s', { timeout: 60_000, concurrent: false }, (id) => {
+describe.each<Scripted>(['codex', 'claude-code', 'muse', 'opencode'])('a message to the real %s', { timeout: 60_000, concurrent: false }, (id) => {
   async function setup(script: Script) {
     const agent = await scripted(id, script); closes.push(agent.close); const cwd = folder();
     const go = async (on: (e: RunEvent, send: (t: string) => string | undefined) => void = () => {}, options: Partial<RunOptions> = {}) => {
@@ -53,13 +53,14 @@ describe.each<Scripted>(['codex', 'claude-code', 'muse'])('a message to the real
     expect(early.done.status).toBe('success'); expect(early.seen).toEqual(early.ids); expect(times(a.asked.at(-1)!.said, 'bravo')).toBe(1);
   });
 
-  it('that it did not get before it was stopped is not in the session', async () => {
+  // OpenCode keeps it, and gives it to the model along with the next prompt.
+  it(`that it did not get before it was stopped is ${id === 'opencode' ? 'given with the next prompt' : 'not in the session'}`, async () => {
     const a = await setup(({ said }) => (said.includes('zulu') ? {} : shell(id, 'sleep 5')));
     const ac = new AbortController();
     const stopped = await a.go((e, send) => { if (e.type === 'tool_call') later(500, () => { send('alpha'); later(300, () => ac.abort()); }); }, { signal: ac.signal });
-    expect(stopped.done).toMatchObject({ status: 'stopped', unseen: [{ id: stopped.ids[0], inSession: false }] });
-    expect((await a.go(undefined, { session: stopped.session, prompt: 'zulu' })).done.status).toBe('success');
-    expect(a.asked.at(-1)!.said).not.toContain('alpha');
+    expect(stopped.done).toMatchObject({ status: 'stopped', unseen: [{ id: stopped.ids[0], inSession: id === 'opencode' }] });
+    const asked = a.asked.length; expect((await a.go(undefined, { session: stopped.session, prompt: 'zulu' })).done.status).toBe('success');
+    expect(a.asked).toHaveLength(asked + 1); expect(times(a.asked.at(-1)!.said, 'alpha')).toBe(id === 'opencode' ? 1 : 0);
   });
 
   it('sent just before a stop, at any moment, does not hold the stop up', async () => {
@@ -109,6 +110,32 @@ describe.each<Scripted>(['codex', 'claude-code', 'muse'])('a message to the real
     if (well) { expect(run.done.status, JSON.stringify(run.events)).toBe('success'); expect(run.text.at(-1)).toBe('zulu it is'); return; }
     expect(run.done.status).toBe('error'); // and its prompt does not wait for the next one either
     const last = await a.go(undefined, { session: out.split('\n')[0], prompt: 'zulu again' }); expect(last.done.status).toBe('success'); expect(times(a.asked.at(-1)!.said, 'zulu')).toBe(1);
+  });
+
+  it.runIf(id === 'opencode').each([true, false])('that waits as the turn fails is answered in the next turn of the same run, or fails with it (answered: %s)', async (well) => {
+    const a = await setup(({ n, said }) => (said.includes('zulu') ? {} : n === 0 ? { wait: 1500, fail: true } : well ? { say: 'alpha it is' } : { fail: true }));
+    const run = await a.go((e, send) => { if (e.type === 'session') later(700, () => send('alpha')); });
+    if (well) { expect(run.done, JSON.stringify(run.events)).toMatchObject({ status: 'success' }); expect(run.seen).toEqual(run.ids); expect(run.text).toEqual(['alpha it is']); }
+    else expect(run.done, JSON.stringify(run.events)).toMatchObject({ status: 'error', unseen: [{ id: run.ids[0], inSession: true }] });
+    await a.go(undefined, { session: run.session, prompt: 'zulu' }); expect(a.asked).toHaveLength(3); expect(times(a.asked.at(-1)!.said, '"alpha"')).toBe(1);
+  });
+
+  it.runIf(id === 'opencode')('that waits as the app is killed is given along with the next prompt', async () => {
+    const a = await setup(({ said }) => (said.includes('zulu') ? { say: 'zulu it is' } : shell(id, 'sleep 20')));
+    const app = join(a.cwd, 'app.ts');
+    writeFileSync(app, `import { runner } from ${JSON.stringify(new URL('../../dist/index.js', import.meta.url).href)};\nconst run = runner('opencode', { env: ${JSON.stringify(a.env)} }).run({ cwd: ${JSON.stringify(a.cwd)}, gate: 'ungated', prompt: 'kilo' });\nfor await (const e of run) { if (e.type === 'session') console.log(e.id); if (e.type === 'tool_call') setTimeout(() => { run.send('alpha'); setTimeout(() => console.log('sent'), 500); }, 500); }\n`);
+    const child = spawn(process.execPath, [app]); let out = ''; child.stdout.on('data', (d) => { out += d; });
+    await until(() => out.includes('sent'), 20_000); child.kill('SIGKILL'); await new Promise((r) => later(3000, () => r(0)));
+    const asked = a.asked.length; const after = await a.go(undefined, { session: out.split('\n')[0], prompt: 'zulu' });
+    expect(after.done.status, JSON.stringify(after.events)).toBe('success'); expect(after.text).toEqual(['zulu it is']);
+    expect(a.asked).toHaveLength(asked + 1); expect(times(a.asked.at(-1)!.said, 'alpha')).toBe(1);
+  });
+
+  it('asks the gate about what it does because of one', async () => {
+    const a = await setup(({ n, said }) => (n === 0 ? shell(id, 'sleep 1') : n === 1 && said.includes('alpha') ? shell(id, 'touch made.txt') : {})); const calls: string[] = [];
+    const run = await a.go((e, send) => { if (e.type === 'tool_call' && !calls.includes('sent')) { calls.push('sent'); later(300, () => send('alpha')); } }, { gate: (call) => { const text = JSON.stringify(call.input); calls.push(text); return text.includes('made') ? { decision: 'deny', reason: 'no' } : { decision: 'allow' }; } });
+    expect(run.done.status).toBe('success'); expect(run.seen).toEqual(run.ids);
+    expect(calls.some((c) => c.includes('touch made.txt'))).toBe(true); expect(existsSync(join(a.cwd, 'made.txt'))).toBe(false);
   });
 
   it('is only words: no command, and no file read without the gate', async () => {

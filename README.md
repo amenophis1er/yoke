@@ -51,15 +51,15 @@ task in a temporary folder, on your own account. It needs Node 22.18 or later.
 
 ## The agents
 
-| Agent | Tested with | Reports | Messages while it works | Sandbox | Read-only runs |
-| - | - | - | - | - | - |
-| Claude Code | 2.1.358 | tokens, cost | yes | no | no |
-| Codex | 0.180.0 | tokens | yes | yes, you can open it | yes |
-| OpenCode | 2.5.1 | tokens, cost | no | no | no |
-| Muse | 1.5.5 | tokens | yes | yes, its own | no |
+| Agent | Tested with | Reports | Sandbox | Read-only runs |
+| - | - | - | - | - |
+| Claude Code | 2.1.358 | tokens, cost | no | no |
+| Codex | 0.180.0 | tokens | yes, you can open it | yes |
+| OpenCode | 2.5.1 | tokens, cost | no | no |
+| Muse | 1.5.5 | tokens | yes, its own | no |
 
-All four ask your gate, take your own tools and MCP servers, list their models, and go on with an earlier session. Newer
-versions are accepted, and older ones [refused by default](docs/guide.md#versions).
+All four ask your gate, take messages while they work, take your own tools and MCP servers, list their models, and go on with an
+earlier session. Newer versions are accepted, and older ones [refused by default](docs/guide.md#versions).
 
 `detect()` finds the agents on this machine, with their versions and whether each is signed in.
 

@@ -30,7 +30,7 @@ const mine = () => [...servers].filter(([, s]) => s.command?.[0] !== 'empty' && 
 const ctx = {
   app: { version }, location: { directory: process.cwd() },
   tool: { hook: hook('tool'), transform: transform({ remove: (id) => removed.push(id) }), list: async () => mine() },
-  permission: { hook: hook('permission') }, session: { hook: hook('session'), get: async ({ sessionID }) => (sessionID === 'child' ? { parentID: 'ses_1' } : {}) },
+  permission: { hook: hook('permission') }, session: { hook: hook('session'), prompt: (m) => add(m), get: async ({ sessionID }) => (sessionID === 'child' ? { parentID: 'ses_1' } : {}) },
   agent: { transform: transform({ list: () => agents, default: () => {}, remove: (id) => agents.splice(agents.findIndex((a) => a.id === id), 1),
     update: (id, change) => { let a = agents.find((x) => x.id === id); if (!a) agents.push(a = { id, permissions: [] }); change(a); } }) },
   mcp: { list: async () => ({ data: [...servers].map(([name, s]) => ({ name, status: state(s) })) }), transform: transform({ set: (name, server) => servers.set(name, server), list: () => [...servers], remove: (name) => servers.delete(name) }) },
@@ -66,13 +66,32 @@ async function call(session, s) {
   if (!s.silent) await hooks['tool.execute.after']({ ...e, ...result });
 }
 
-let stop;
+let stop; let busy = false; const inbox = []; // what the app said, until the model's next step
+async function add({ sessionID, text, metadata }) {
+  if (process.env.FAKE_REFUSES) throw new Error('not now');
+  await hooks['session.prompt']({ sessionID, prompt: { text } });
+  appendFileSync('requests.jsonl', `${JSON.stringify({ added: text })}\n`);
+  const id = `msg_${++n}`; inbox.push({ id, text }); emit('session.inbox.enqueued', { sessionID, inboxID: id, item: { payload: { text, metadata } } });
+  if (!busy && !process.env.FAKE_DEAF) void again(sessionID);
+  return { id };
+}
+const say = (session, messageId, text) => send({ method: 'session/update', params: { sessionId: session, update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } } } });
+/** A step that takes along what is in the inbox. */
+const step = (session, word, mute) => {
+  const id = `m${++n}`; const at = { sessionID: session, assistantMessageID: id };
+  const texts = inbox.splice(0).map(({ id, text }) => { emit('session.inbox.delivered', { sessionID: session, inboxID: id }); return text; });
+  emit('session.step.started', at); if (process.env.FAKE_SILENT) return; emit('session.step.first-token', at);
+  if (!texts.length) return; const text = `${word} ${texts.join()}`;
+  if (!mute) say(session, id, text); emit('session.text.ended', { ...at, text });
+};
+/** A turn for a message that came after the last. */
+const again = async (session, mute) => { busy = true; emit('session.execution.started', { sessionID: session }); await pause(20); const bad = inbox.some((m) => m.text === 'fail'); step(session, 'then', mute); busy = false; if (bad) return emit('session.execution.failed', { sessionID: session, error: { message: 'again' } }); emit('session.execution.succeeded', { sessionID: session, finish: 'stop' }); };
 /** What goes on after the turn: each entry is an event, or how long nothing happens. */
 const later = async (session, steps) => { for (const [type, data] of steps) { if (typeof type === 'number') await pause(type); else emit(type, { sessionID: session, ...data }); } };
 async function turn(session, text) {
   if (process.env.FAKE_BROKEN) { emit('broken'); await pause(50); }
   const prompt = { sessionID: session, prompt: { text } }; await hooks['session.prompt'](prompt);
-  emit('session.execution.started', { sessionID: session });
+  busy = true; emit('session.execution.started', { sessionID: session });
   const context = { sessionID: session, system: [], tools: { shell: { input: { properties: { command: {}, background: {} } } }, read: { input: { properties: { path: {} } } }, ...(process.env.FAKE_LOST ? {} : Object.fromEntries(mine().map(({ id }) => [id, {}]))) } };
   try { await hooks['session.context'](context); } catch (error) { emit('session.execution.failed', { sessionID: session, error: { message: error.message } }); throw error; }
   const child = { ...context, sessionID: 'child', system: [] }; await hooks['session.context'](child);
@@ -86,6 +105,7 @@ async function turn(session, text) {
     for (const s of JSON.parse(prompt.prompt.text)) {
       if (s.exit) process.exit(s.exit);
       if (s.wait) await pause(s.wait);
+      if (s.fold) { step(session, 'got'); await pause(30); }
       if (s.text) update({ sessionUpdate: 'agent_message_chunk', messageId: s.message ?? 'm', content: { type: 'text', text: s.text }, _meta: s.child ? { 'opencode/child-session': { id: 'child' } } : undefined });
       if (s.thought) update({ sessionUpdate: 'agent_thought_chunk', messageId: 't', content: { type: 'text', text: s.thought } });
       if (s.retry) update({ sessionUpdate: 'session_info_update', _meta: { 'opencode/retry': { attempt: 1, error: { message: s.retry } } } });
@@ -99,11 +119,12 @@ async function turn(session, text) {
       if (s.fail) return s;
       if (s.stop) return s;
     }
+    if (inbox.length && !process.env.FAKE_DEAF) step(session, 'then');
     return { stop: 'end_turn' };
   };
-  const how = await Promise.race([run(), stopped]);
+  const how = await Promise.race([run(), stopped]); busy = false;
   if (how === 'stopped') { emit('session.execution.interrupted', { sessionID: session }); return { stopReason: 'cancelled' }; }
-  if (how.fail) { emit('session.execution.failed', { sessionID: session, error: how.fail }); throw new Error('Internal error'); }
+  if (how.fail) { emit('session.execution.failed', { sessionID: session, error: how.fail }); if (inbox.length && !process.env.FAKE_DEAF) void again(session, true); throw new Error('Internal error'); }
   emit('session.execution.succeeded', { sessionID: session });
   void later(session, after);
   return { stopReason: how.stop };

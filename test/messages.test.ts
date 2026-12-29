@@ -2,13 +2,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runner, type AgentId, type RunEvent, type RunOptions } from '../src/index.js';
+import { runner, type RunEvent, type RunOptions } from '../src/index.js';
 import { Messages } from '../src/messages.js';
 import { fakeRunner } from './fake/runner.js';
 import { folder } from './scenarios.js';
 
-const file = { 'claude-code': 'claude', codex: 'codex', muse: 'muse' };
-const all = ['claude-code', 'codex', 'muse'] as const;
+const file = { 'claude-code': 'claude', codex: 'codex', muse: 'muse', opencode: 'opencode' };
+const all = ['claude-code', 'codex', 'muse', 'opencode'] as const;
 /** Runs the steps, saying each message as the run reaches its moment. */
 async function go(id: keyof typeof file, steps: object[], say: (send: (text: string) => string | undefined, event: RunEvent) => void, options: Partial<RunOptions> = {}) {
   const path = fileURLToPath(new URL(`./fake/${file[id]}.mjs`, import.meta.url)); const cwd = folder();
@@ -21,12 +21,13 @@ async function go(id: keyof typeof file, steps: object[], say: (send: (text: str
 }
 
 describe.each(all)('a message during a run, with %s', (id) => {
-  const first = id === 'codex' ? { item: { type: 'agentMessage', id: 'a', text: 'hello' } } : { text: 'hello' };
+  const first = id === 'codex' ? { item: { type: 'agentMessage', id: 'a', text: 'hello' } } : { text: 'hello', ...(id === 'opencode' && { thought: 'hm' }) }; // it is told once something else is said
+  const command = id === 'opencode' ? { tool: 'shell', input: { command: 'true' } } : { command: 'true' };
   const onHello = (say: (send: (text: string) => string | undefined) => void) => (send: (text: string) => string | undefined, e: RunEvent) => { if (e.type === 'text' && e.text === 'hello') say(send); };
 
   it('reaches the agent at its next step, in order, and is told of once it has answered', async () => {
     const ids: (string | undefined)[] = [];
-    const run = await go(id, [first, { wait: 300, fold: true }, { command: 'true' }], onHello((send) => { ids.push(send('one'), send('two')); }));
+    const run = await go(id, [first, { wait: 300, fold: true }, command], onHello((send) => { ids.push(send('one'), send('two')); }));
     expect(run.text).toContain('got one,two');
     expect(run.seen).toEqual(ids);
     expect(run.events.findIndex((e) => e.type === 'message_seen')).toBeLessThan(run.events.findIndex((e) => e.type === 'text' && e.text.includes('got')));
@@ -50,10 +51,10 @@ describe.each(all)('a message during a run, with %s', (id) => {
 
   it.each(['stop', 'defer', 'limit'] as const)('is told of as unseen when the run ends before it got it: %s, and no other is taken', async (how) => {
     const ac = new AbortController(); let sent: string | undefined; let then: string | undefined = 'not asked';
-    const run = await go(id, [first, { wait: 300 }, { command: 'true' }, { wait: 3000 }], (send, e) => {
+    const run = await go(id, [first, { wait: 300 }, command, { wait: 3000 }], (send, e) => {
       if (e.type === 'text' && e.text === 'hello') { sent = how === 'stop' ? send('x') : undefined; if (how === 'stop') { ac.abort(); then = send('y'); } }
       if (how !== 'stop' && e.type === 'tool_result') then = send('y');
-    }, { signal: ac.signal, ...(how === 'defer' && { gate: () => ({ decision: 'defer' as const }) }), ...(how === 'limit' && { maxToolCalls: 1, prompt: JSON.stringify([first, { command: 'true' }, { command: 'true' }, { wait: 3000 }]) }) });
+    }, { signal: ac.signal, ...(how === 'defer' && { gate: () => ({ decision: 'defer' as const }) }), ...(how === 'limit' && { maxToolCalls: 1, prompt: JSON.stringify([first, command, command, { wait: 3000 }]) }) });
     expect(run.done.status).toBe({ stop: 'stopped', defer: 'waiting_approval', limit: 'limit' }[how]);
     if (how === 'stop') expect(run.done.unseen).toEqual([{ id: sent, inSession: false }]);
     if (how !== 'limit') expect(then).toBeUndefined();
@@ -130,11 +131,63 @@ describe('a message to Muse', () => {
   });
 });
 
+describe('a message to OpenCode', () => {
+  const onHello = (say: (send: (text: string) => string | undefined) => void) => (send: (text: string) => string | undefined, e: RunEvent) => { if (e.type === 'text' && e.text === 'hello') say(send); };
+  const hello = [{ text: 'hello' }, { thought: 'hm' }];
+  afterEach(() => vi.unstubAllEnvs());
+
+  const fail = { type: 'x', message: 'broken' };
+
+  it('that waits as a turn fails is answered in the next, and the failure is in the log', async () => {
+    let sent: string | undefined;
+    const run = await go('opencode', [...hello, { wait: 200, fail }], onHello((send) => { sent = send('x'); }));
+    expect(run.done).toMatchObject({ status: 'success' }); expect(run.done.error).toBeUndefined(); expect(run.seen).toEqual([sent]); expect(run.text).toContain('then x');
+    expect(run.events).toContainEqual({ type: 'log', text: 'OpenCode failed, and goes on with a message: broken' });
+  });
+
+  it('that waits as a turn fails, when the next fails too, is an error with the reason of the last', async () => {
+    const run = await go('opencode', [...hello, { wait: 200, fail }], onHello((send) => { send('fail'); }));
+    expect(run.done).toMatchObject({ status: 'error', error: 'again' });
+  });
+
+  it.each([['a stop', { wait: 3000 }, 'stopped', ''], ['a failure after which it does nothing', { wait: 300, fail }, 'error', '1']] as const)('that it has not read by %s stays in the session, and no other is taken', async (_, last, status, deaf) => {
+    if (deaf) vi.stubEnv('FAKE_DEAF', deaf);
+    const ac = new AbortController(); let sent: string | undefined;
+    const run = await go('opencode', [...hello, last], onHello((send) => { sent = send('x'); if (status === 'stopped') setTimeout(() => ac.abort(), 150); }), { signal: ac.signal });
+    expect(run.done).toMatchObject({ status, unseen: [{ id: sent, inSession: true }] });
+    expect(run.wire.match(/"added":"x"/g)).toHaveLength(1); expect(run.text).toBe('hello'); expect(run.run.send('y')).toBeUndefined();
+  });
+
+  it('that it read, but did not answer, is in the session and not told of as seen', async () => {
+    vi.stubEnv('FAKE_SILENT', '1'); const ac = new AbortController(); let sent: string | undefined;
+    const run = await go('opencode', [...hello, { wait: 150, fold: true }, { wait: 3000 }], onHello((send) => { sent = send('x'); setTimeout(() => ac.abort(), 400); }), { signal: ac.signal });
+    expect(run.done).toMatchObject({ status: 'stopped', unseen: [{ id: sent, inSession: true }] }); expect(run.seen).toEqual([]);
+  });
+
+  it('that it refuses is said to be unseen, and why is in the log', async () => {
+    vi.stubEnv('FAKE_REFUSES', '1'); let sent: string | undefined;
+    const run = await go('opencode', [...hello, { wait: 300 }], onHello((send) => { sent = send('x'); }));
+    expect(run.done).toMatchObject({ status: 'success', unseen: [{ id: sent, inSession: false }] });
+    expect(run.events).toContainEqual({ type: 'log', text: 'OpenCode did not take a message: not now' });
+  });
+
+  it('while it waits for a subagent begins another turn, and the run still waits for both', async () => {
+    let sent: string | undefined;
+    const run = await go('opencode', [{ emits: ['session.execution.started', { sessionID: 'child' }] }, { text: 'hello' }, { later: [[600], ['session.execution.succeeded', { sessionID: 'child' }], ['session.inbox.enqueued', { inboxID: 'i', item: { payload: { metadata: { childID: 'child' } } } }], ['session.execution.started', {}], ['session.inbox.delivered', { inboxID: 'i' }], ['session.execution.succeeded', {}]] }], (send, e) => { if (e.type === 'log' && e.text.includes('background')) sent = send('x'); });
+    expect(run.seen).toEqual([sent]); expect(run.text).toContain('then x'); expect(run.done.status).toBe('success');
+  });
+
+  it('at any moment near the end is told of exactly once', { timeout: 30_000 }, async () => {
+    await Promise.all(Array.from({ length: 12 }, async (_, n) => {
+      const ids: string[] = [];
+      const run = await go('opencode', [...hello, { wait: 100 }], onHello((send) => { setTimeout(() => { for (const text of ['a', 'b']) { const id = send(text); if (id) ids.push(id); } }, 60 + n * 6); }));
+      expect([...run.seen, ...(run.done.unseen ?? []).map(({ id }) => id)].sort()).toEqual([...ids].sort());
+      expect(run.done.status).toBe('success'); expect(run.done.unseen).toBeUndefined();
+    }));
+  });
+});
+
 it('is refused for an agent that cannot be told anything while it works', () => {
-  for (const id of ['opencode'] satisfies AgentId[]) {
-    const it = runner(id, { path: '/x' }); expect(it.can.send).toBe(false);
-    expect(() => it.run({ cwd: '/', gate: 'ungated', prompt: '' }).send('x')).toThrow(expect.objectContaining({ code: 'no_send' }));
-  }
   expect(() => fakeRunner({ home: '/' }).run({ cwd: '/', gate: 'ungated', prompt: '' }).send('x')).toThrow(expect.objectContaining({ code: 'no_send' }));
 });
 

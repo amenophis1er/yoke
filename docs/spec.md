@@ -92,9 +92,15 @@ It is Codex's `turn/steer`, with yoke's id on the message, and in Claude Code an
 `--replay-user-messages` gives back as it is taken up. In Muse it is `turn/start` with `ifBusy: 'steer'`, which also covers a turn that has just ended, where
 `turn/steer` is refused.
 
-ACP, which drives OpenCode, has no such thing. But OpenCode's plugins have: `ctx.session.prompt({ sessionID, text, delivery: 'steer' })`
-puts a message in the session's inbox, and `session.inbox.enqueued`, `delivered` and `cancelled` say what became of it. yoke's plugin could
-use that. From its documentation only (2.5.1), not tried.
+ACP, which drives OpenCode, has no such thing. But OpenCode's plugins have, so yoke's plugin asks yoke for the app's messages, one at a time, and
+gives each with `ctx.session.prompt({ sessionID, text, delivery: 'steer' })`. That puts it in the session's inbox; `session.inbox.delivered` says that
+a step took it along, and the first word of that step that the model has it. Tried with 2.5.1:
+
+- **What is in the inbox when the run ends stays there**, also when the app was killed, and OpenCode gives it to the model together with the next
+  prompt, in the same request. A plugin has no way to take it back. So yoke says `inSession: true` as soon as OpenCode has it.
+- **After a stop** a message would begin another turn. So yoke gives none any more, and waits for the one on its way before it interrupts.
+- **When a turn fails with a message in the inbox, OpenCode begins another with it.** The run waits for that one, and ends as it does. ACP says nothing
+  of what the model says there, so yoke's plugin tells it.
 
 **`tool_open`** comes every 30 seconds for each call without a result. It is yoke's own, the same for every agent: Codex sends a
 command's output as it comes, so nothing for a silent one, and Claude Code has a progress message of its own. It says that the

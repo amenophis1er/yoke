@@ -101,7 +101,8 @@ same run. For each message, exactly one of these happens:
 - **Its id is in `unseen` of the `done` event**: the run ended first. With `inSession: true` the agent finds it when the session
   goes on, so do not send it again. With `false`, do.
 
-All but OpenCode can do this: `runner(id).can.send` says so. For OpenCode `send()` throws.
+All four agents can do this. When a turn fails while a message waits, Claude Code and OpenCode go on with it: the run then ends as that
+last turn does, and a `log` event has the failure.
 
 ## Ask a person, and go on later
 

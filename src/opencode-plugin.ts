@@ -129,6 +129,12 @@ export default {
       for await (const { type, data } of ctx.event.subscribe()) {
         if ((type === 'session.step.ended' || type === 'session.step.failed' || type === 'session.usage.recorded') && data.tokens) await quietly({ type: 'used', tokens: data.tokens, cost: data.cost });
         const session = data?.sessionID;
+        if (session === main) {
+          // A message is taken along when a step begins. The model has it once that step has said something.
+          if (type === 'session.step.started') for (const id of read.splice(0)) before.push(id);
+          if ((type === 'session.step.first-token' || type === 'session.step.ended') && before.length) await quietly({ type: 'seen', ids: before.splice(0), step: data.assistantMessageID });
+          if (mute && /^session\.(text|reasoning)\.ended$/.test(type)) await quietly({ type: 'said', kind: type.split('.')[1], text: data.text });
+        }
         if (type === 'session.step.started' && session === main && data.model) await quietly({ type: 'model', model: data.model.providerID + '/' + data.model.id });
         if (type === 'session.step.ended' && session === main) finish = data.finish;
         const [, how] = /^session\.execution\.(started|succeeded|failed|interrupted)$/.exec(type) ?? [];
@@ -142,7 +148,21 @@ export default {
               work.add('report ' + session);
               late.set(session, setTimeout(() => { reported(session); void settle(); }, 5000));
             }
-          } else turn = how === 'started' ? undefined : { session, how, finish, error: data.error };
+          } else {
+            turn = how === 'started' ? undefined : { session, how, finish, error: data.error };
+            clearTimeout(silent);
+            // With a message in the inbox OpenCode begins another turn after one that failed. If not, that was the end.
+            if (how === 'failed' && unread.size) {
+              mute = true;
+              await quietly({ type: 'failed', error: data.error });
+              if (turn) silent = setTimeout(() => { unread.clear(); void settle(); }, 3000);
+            }
+            if (!hearing) { hearing = true; void hear().catch(() => {}); }
+          }
+        } else if (type === 'session.inbox.enqueued' && data.item.payload?.metadata?.yoke) unread.set(data.inboxID, data.item.payload.metadata.yoke);
+        else if (type === 'session.inbox.delivered' && unread.has(data.inboxID)) {
+          read.push(unread.get(data.inboxID));
+          unread.delete(data.inboxID); gone.add(data.inboxID);
         } else if (type === 'session.inbox.enqueued') {
           const { childID, shellID, jobID } = data.item.payload?.metadata ?? {};
           work.add(data.inboxID); reported(childID); for (const id of [shellID, jobID]) { told.add(id); work.delete(id); }
@@ -151,10 +171,38 @@ export default {
         await settle();
       }
     };
+    // What the app says to the agent while it works, one at a time so that they stay in order.
+    const unread = new Map(); // in the session's inbox: its id there, and the app's
+    const gone = new Set(); // no longer in it
+    const read = []; // in the conversation
+    const before = []; // and there when the model's step began
+    let taken = 0;
+    let adding = false;
+    let hearing = false;
+    let silent;
+    let mute = false; // its client is told nothing of a turn that follows one that failed
+    const hear = async () => {
+      for (;;) {
+        const { id, text } = await tell({ type: 'next' });
+        taken++;
+        adding = true;
+        let error;
+        try {
+          // It would begin another turn, of a run that is over.
+          if (turn && (turn.how === 'interrupted' || turn.how === 'failed' && !unread.size)) throw new Error('its turn is over');
+          const item = await ctx.session.prompt({ sessionID: main, text, delivery: 'steer', metadata: { yoke: id } });
+          if (!gone.has(item.id)) unread.set(item.id, id); // its event may come later
+        } catch (e) { error = e?.message ?? String(e); }
+        await quietly({ type: 'message', id, error });
+        adding = false;
+        await settle();
+      }
+    };
     let said;
     const settle = async () => {
       if (!turn) return;
-      if (turn.how !== 'succeeded' || !work.size) await quietly({ type: 'over', ...turn });
+      if (turn.how !== 'interrupted' && unread.size || turn.how === 'succeeded' && adding) return; // it goes on with those
+      if (turn.how !== 'succeeded' || !work.size) await quietly({ type: 'over', ...turn, taken });
       else if (!said) { said = true; await quietly({ type: 'waiting' }); }
     };
     // Without them nobody would learn that the run is over.

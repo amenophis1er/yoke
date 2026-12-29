@@ -42,10 +42,10 @@ export class Messages {
     if (message) message.inSession = true;
   }
 
-  /** The model has answered: it had all that was in the session. */
-  answered(): void {
+  /** The model has answered: it had all that was in the session, or only `these` when the agent says which. */
+  answered(these?: unknown[]): void {
     for (const [id, { inSession }] of this.#unseen) {
-      if (!inSession) continue;
+      if (!inSession && !these || these && !these.includes(id)) continue;
       this.#unseen.delete(id);
       this.seen(id);
     }
@@ -53,6 +53,7 @@ export class Messages {
 
   /** From here on none is taken. */
   close(): void { this.#closed = true; this.#held = []; }
+  get closed(): boolean { return this.#closed; }
 
   get left(): UnseenMessage[] { return [...this.#unseen].map(([id, { inSession }]) => ({ id, inSession })); }
 }
