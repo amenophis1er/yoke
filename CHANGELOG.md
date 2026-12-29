@@ -3,7 +3,7 @@
 All notable changes to this package. It follows [semantic versioning](https://semver.org);
 while on 0.x, a breaking change bumps the minor version.
 
-## 0.2.0
+## 0.1.2
 
 - **Antigravity is the fifth agent**: Google's `agy`, 1.6.5 or later, as `runner('antigravity')`. It does what the others do: the gate on
   every call, your own tools and MCP servers, messages while it works, sessions that go on, models. Tried on macOS only.
