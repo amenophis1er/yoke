@@ -174,6 +174,22 @@ describe('a message to Antigravity', () => {
     expect(run.done).toMatchObject({ status: 'error', error: 'broken', unseen: [{ id: sent, inSession: true }] });
   });
 
+  it('on its way as its program ends does not keep the run open', async () => {
+    vi.stubEnv('FAKE_SLOW', '2000'); let sent: string | undefined; const run = await go('antigravity', [...hello, { wait: 200 }, { exit: 3 }], onHello((send) => { sent = send('x'); }));
+    expect(run.done).toMatchObject({ status: 'error', failure: { kind: 'exited' }, unseen: [{ id: sent, inSession: false }] });
+  });
+
+  it('that it refuses after the turn failed does not keep the run open', async () => {
+    vi.stubEnv('FAKE_REFUSES', '1'); vi.stubEnv('FAKE_SLOW', '500'); let sent: string | undefined;
+    const run = await go('antigravity', [...hello, { wait: 200 }, { fail: 'broken' }], onHello((send) => { sent = send('x'); }));
+    expect(run.done).toMatchObject({ status: 'error', error: 'broken', unseen: [{ id: sent, inSession: false }] });
+  });
+
+  it('that it answers before it says that it took it is seen', async () => {
+    vi.stubEnv('FAKE_LATE_ANSWER', '1'); let sent: string | undefined; const run = await go('antigravity', [...hello, { wait: 150, fold: true }, { wait: 600 }], onHello((send) => { sent = send('x'); }));
+    expect(run.text).toContain('got x'); expect(run.done.status).toBe('success'); expect(run.seen).toEqual([sent]); expect(run.done.unseen).toBeUndefined();
+  });
+
   it('that it took, but ended its turn without asking the model, is unseen and in the session', async () => {
     vi.stubEnv('FAKE_DEAF', '1'); let sent: string | undefined; const run = await go('antigravity', [...hello, { wait: 200 }], onHello((send) => { sent = send('x'); }));
     expect(run.done).toMatchObject({ status: 'success', unseen: [{ id: sent, inSession: true }] }); expect(run.seen).toEqual([]);

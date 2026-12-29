@@ -33,3 +33,8 @@ describe('find', () => {
     expect(await find('opencode')).toBe(chosen);
   });
 });
+
+it('puts the folder of a program in its PATH, and none without a full path: it would be the project\'s', async () => {
+  const { pathWith } = await import('../src/find.js'); const env = { PATH: '/usr/bin' };
+  expect(pathWith('/a/b', env)).toBe('/usr/bin:/a'); expect(pathWith('bin/b', env)).toBe('/usr/bin'); expect(pathWith('b', env)).toBe('/usr/bin');
+});

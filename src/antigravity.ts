@@ -303,6 +303,8 @@ class Talk {
   #sending = false;
   #stopping = false;
   #last: Json | undefined;
+  /** how the last prompt failed, while a message after it was still open */
+  #failure: Error | undefined;
   readonly #watching: (() => void)[] = [];
   #end!: (answer: Json) => void;
   #fail!: (error: Error) => void;
@@ -318,7 +320,7 @@ class Talk {
     this.#prompt({ text: prompt, taken: true });
     this.messages.deliver((message) => { this.#waiting.push(message); void this.#send(); });
     const answer = await over;
-    if (answer.stopReason === 'end_turn') this.messages.answered([...this.#asked]); // it does not end a turn without an answer to what it asked
+    if (answer.stopReason === 'end_turn') this.messages.answered(this.#taken.filter((id) => this.#asked.has(id))); // it does not end a turn without an answer to what it asked
     return answer;
   }
 
@@ -328,6 +330,7 @@ class Talk {
       this.#take(prompt);
       this.#settled(prompt);
       this.#last = answer;
+      this.#failure = undefined;
       const [next] = this.#open;
       if (next && answer.stopReason === 'end_turn' && !this.idle) this.#take(next);
       if (next && this.#stopping) this.on.cancel(); // the first was for the one before
@@ -335,10 +338,9 @@ class Talk {
     }, (error: Error) => {
       this.#settled(prompt);
       if (!prompt.taken) this.on.log(`Antigravity did not take a message: ${error.message}`);
-      else if (this.#open.length) this.on.log(`Antigravity failed, and goes on with a message: ${error.message}`);
       else {
-        this.messages.close();
-        this.#fail(error);
+        this.#failure = error;
+        if (this.#open.length) this.on.log(`Antigravity failed, and goes on with a message: ${error.message}`);
       }
       this.#over();
     });
@@ -351,7 +353,10 @@ class Talk {
 
   /** The run ends with the last answer, unless one that came as the turn ended begins another. */
   #over(): void {
-    if (!this.#open.length && this.#last && (this.messages.closed || this.#last.stopReason !== 'end_turn' || !this.#waiting.length)) {
+    if (!this.#open.length && this.#failure) {
+      this.messages.close();
+      this.#fail(this.#failure);
+    } else if (!this.#open.length && this.#last && (this.messages.closed || this.#last.stopReason !== 'end_turn' || !this.#waiting.length)) {
       this.messages.close();
       this.#end(this.#last);
     }
@@ -392,7 +397,8 @@ class Talk {
     this.idle = false;
     if (this.#open[0]) this.#take(this.#open[0]);
     this.#given = [...this.#taken];
-    for (const id of this.#given) this.#asked.add(id);
+    // Also one that is not known to be taken yet: if this is without it, Antigravity asks once more before the turn ends.
+    for (const id of [...this.#given, ...this.#open.map(({ message }) => message?.id)]) if (id) this.#asked.add(id);
     this.#step = step;
     if (this.#stopping) this.on.cancel(); // one that it took up after it was told to stop
   }

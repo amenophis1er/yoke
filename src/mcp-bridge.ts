@@ -7,6 +7,8 @@ import { startRpc } from './process.js';
 import type { AgentEnv, McpServer } from './types.js';
 
 const VERSION = '2025-06-18';
+/** More pages of tools than any server has: one that always has a next one would never be done. */
+const PAGES = 100;
 
 type Json = Record<string, unknown>;
 
@@ -34,13 +36,23 @@ export async function serveProgram(name: string, server: McpServer, { cwd, env, 
   });
   cleanup(() => { closing = true; return program.close(); });
   const failed = (why: string) => new Error(`The MCP server ${name} did not start: ${[why, ...said].join('\n')}`);
+  /** All its tools, in one page: whether an agent asks for a next one is not known. */
+  const list = async () => {
+    const tools: unknown[] = [];
+    for (let cursor: unknown, page = 0; page < PAGES && (page === 0 || cursor); page++) {
+      const { tools: some, nextCursor } = await program.call('tools/list', cursor ? { cursor } : {});
+      if (Array.isArray(some)) tools.push(...some);
+      cursor = nextCursor;
+    }
+    return tools;
+  };
   const start = async () => {
     const about = await program.call('initialize', { protocolVersion: VERSION, capabilities: {}, clientInfo: { name: 'yoke', version: '0' } });
     program.notify('notifications/initialized');
-    const tools = (about.capabilities as Json | undefined)?.tools ? await program.call('tools/list') : undefined;
-    return { about, tools };
+    if (!(about.capabilities as Json | undefined)?.tools) return { about };
+    return { about, offers: await list() };
   };
-  const { about, tools } = await Promise.race([
+  const { about, offers } = await Promise.race([
     start().catch((error) => { throw failed(message(error)); }),
     sleep(START_SECONDS * 1000, undefined, { ref: false }).then(() => { throw failed(`it said nothing for ${START_SECONDS} seconds`); }),
   ]);
@@ -48,33 +60,37 @@ export async function serveProgram(name: string, server: McpServer, { cwd, env, 
 
   let seen!: () => void;
   const listed = new Promise<void>((resolve) => { seen = resolve; });
-  if (!tools) seen(); // there is nothing to ask it for
-  const open = new Map<unknown, number>(); // its number for each request of the agent's
-  const cancel = (id: unknown) => {
-    const requestId = open.get(id);
-    if (open.delete(id)) program.notify('notifications/cancelled', { requestId, reason: 'The agent no longer waits for it' });
-  };
+  if (!offers) seen(); // there is nothing to ask it for
+  const open = new Set<{ id: unknown; requestId: number }>(); // the agent's requests, with the id each has here
+  const cancel = (one: { id: unknown; requestId: number }) => { if (open.delete(one)) program.notify('notifications/cancelled', { requestId: one.requestId, reason: 'The agent no longer waits for it' }); };
   const loopback = await serveLoopback(async (body, gone) => {
     const m = (body ?? {}) as { id?: unknown; method?: unknown; params?: Json };
-    if (m.method === 'notifications/cancelled') cancel(m.params?.requestId);
+    if (m.method === 'notifications/cancelled') {
+      const [one, other] = [...open].filter(({ id }) => id === m.params?.requestId);
+      if (one && !other) cancel(one); // two clients of the agent can use the same id
+    }
     if (m.id === undefined || m.id === null || typeof m.method !== 'string') return undefined; // the rest is about its connection to yoke
     const { _meta, ...params } = m.params ?? {};
-    const hungUp = () => cancel(m.id);
+    let sent: { id: unknown; requestId: number } | undefined;
+    const hungUp = () => { if (sent) cancel(sent); };
     try {
-      if (m.method === 'tools/list') seen();
       if (m.method === 'initialize') return { body: { jsonrpc: '2.0', id: m.id, result: about } };
       if (m.method === 'ping') return { body: { jsonrpc: '2.0', id: m.id, result: {} } };
       if (m.method === 'server/discover') throw new Error('no such method');
+      if (m.method === 'tools/list') {
+        // When it has ended meanwhile, the run goes on without it, as when it ends later.
+        try { return { body: { jsonrpc: '2.0', id: m.id, result: { tools: await list() } } }; } finally { seen(); }
+      }
       gone.addEventListener('abort', hungUp, { once: true });
-      const result = await untilAborted(program.call(m.method, params, (id) => open.set(m.id, id)), gone);
+      const result = await untilAborted(program.call(m.method, params, (requestId) => { sent = { id: m.id, requestId }; open.add(sent); }), gone);
       return { body: { jsonrpc: '2.0', id: m.id, result } };
     } catch (error) {
       return { body: { jsonrpc: '2.0', id: m.id, error: { code: -32603, message: message(error) } } };
     } finally {
       gone.removeEventListener('abort', hungUp);
-      open.delete(m.id);
+      if (sent) open.delete(sent);
     }
   });
   cleanup(loopback.close);
-  return { ...loopback, listed, offers: tools?.tools };
+  return { ...loopback, listed, offers };
 }

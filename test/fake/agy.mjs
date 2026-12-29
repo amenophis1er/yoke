@@ -71,7 +71,7 @@ async function turn(steps) {
     for (let left = s.wait ?? 0; left > 0 && !stopped; left -= 50) await sleep(Math.min(left, 50));
     if (stopped) break;
     if (s.exit) process.exit(s.exit);
-    if (s.fail) return answer({ error: { code: -32603, message: s.fail } });
+    if (s.fail) { stopped = true; return answer({ error: { code: -32603, message: s.fail } }); }
     if (s.fold && waits.length) { const all = waits.splice(0); await asks(); talk(`got ${all.join()}`); }
     if (s.invoke) { waits.length = 0; await asks(); }
     if (s.thought) talk(s.thought, 'agent_thought_chunk');
@@ -106,10 +106,12 @@ input.on('line', async (line) => {
   if (m.method === 'session/prompt') {
     const { text } = m.params.prompt[0];
     if (active === undefined) { active = m.id; let steps; try { steps = JSON.parse(text); } catch { steps = [{ text: `then ${text}` }]; } return void turn(steps); }
+    if (env.FAKE_REFUSES) await sleep(Number(env.FAKE_SLOW ?? 0));
     if (env.FAKE_REFUSES) return send({ id: m.id, error: { code: -1, message: 'not now' } });
     await sleep(Number(env.FAKE_SLOW ?? 0));
     if (active === undefined) { active = m.id; return void turn([{ text: `then ${text}` }]); }
-    waits.push(text); answer({ stopReason: 'end_turn' }); active = m.id; return;
+    waits.push(text); if (env.FAKE_LATE_ANSWER) { const id = active; active = m.id; await sleep(400); return send({ id, result: { stopReason: 'end_turn' } }); }
+    answer({ stopReason: 'end_turn' }); active = m.id; return;
   }
   try { send({ id: m.id, result: await methods[m.method](m.params) }); } catch (e) { send({ id: m.id, error: { code: e.code ?? -1, message: e.message } }); }
 });

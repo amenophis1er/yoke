@@ -10,7 +10,7 @@ const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QD
 const tool = (name, properties = {}) => ({ name, description: name, inputSchema: { type: 'object', properties } });
 const answers = {
   initialize: (p) => ({ protocolVersion: p.protocolVersion, capabilities: { ...(process.argv[2] !== 'empty' && { tools: {} }), resources: {} }, serverInfo: { name: 'x', version: '1' } }),
-  'tools/list': () => ({ tools: [tool('go_to', { url: { type: 'string' } }), tool('look'), tool('_go_to'), ...(process.argv[2] === 'dots' ? [tool('go.to')] : [])] }),
+  'tools/list': (p) => (process.argv[2] === 'pages' && !p.cursor ? { tools: [tool('go_to', { url: { type: 'string' } })], nextCursor: 'b' } : process.argv[2] === 'pages' ? { tools: [tool(process.argv[3])] } : { tools: [tool('go_to', { url: { type: 'string' } }), tool('look'), tool('_go_to'), ...(process.argv[2] === 'dots' ? [tool('go.to')] : [])] }),
   'resources/list': () => ({ resources: [{ uri: 'x://notes', name: 'notes' }] }),
   'resources/templates/list': () => ({ resourceTemplates: [] }),
   'resources/read': (p) => ({ contents: [{ uri: p.uri, text: 'resource words' }] }),

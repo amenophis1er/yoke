@@ -20,8 +20,8 @@ export async function find(name: string, env: AgentEnv = {}): Promise<string | u
 }
 
 /**
- * What a program needs in its environment: its own folder in the PATH, where the node it runs on usually is too. A bare name says
- * no folder: `.` would be the project's, whose files would then run.
+ * What a program needs in its environment: its own folder in the PATH, where the node it runs on usually is too. Not for one
+ * that is not a full path: it would be a folder of the project's, whose files would then run.
  */
 export function pathWith(program: string, env: AgentEnv = {}): string {
   return ['PATH' in env ? env.PATH : process.env.PATH, isAbsolute(program) && dirname(program)].filter(Boolean).join(delimiter);

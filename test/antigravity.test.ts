@@ -277,6 +277,7 @@ describe('the app\'s MCP servers, with Antigravity', () => {
   it('are named for what they offer, so that two that differ only in that do not mix it up', async () => {
     const name = async (...args: string[]) => (await go([], { mcpServers: { web: { ...web, args: [server, ...args] } } })).sent('session/new')[0]!.params.mcpServers[0].name as string;
     const [one, same, other] = await Promise.all([name('a'), name('b'), name('dots')]); expect(one).toBe(same); expect(other).not.toBe(one);
+    expect(await name('pages', 'x')).not.toBe(await name('pages', 'y'));
   });
 
   it('are loaded before the prompt, however slow', async () => {
@@ -297,6 +298,10 @@ describe('the app\'s MCP servers, with Antigravity', () => {
       post({ id: 8, method: 'tools/call', params: { name: 'hang' } }).catch(() => {}); await vi.waitFor(() => expect(calls()).toHaveLength(3));
       await post({ method: 'notifications/cancelled', params: { requestId: 8 } }); await vi.waitFor(() => expect(calls()).toHaveLength(4));
       expect(calls()[3]!.params.requestId).toBe(calls()[2]!.id);
+      const first = new AbortController(); post({ id: 9, method: 'tools/call', params: { name: 'hang' } }, first.signal).catch(() => {}); await vi.waitFor(() => expect(calls()).toHaveLength(5));
+      post({ id: 9, method: 'tools/call', params: { name: 'hang' } }).catch(() => {}); await vi.waitFor(() => expect(calls()).toHaveLength(6));
+      first.abort(); await vi.waitFor(() => expect(calls()).toHaveLength(7)); expect(calls()[6]!.params.requestId).toBe(calls()[4]!.id);
+      await post({ id: 10, method: 'tools/call', params: { name: 'die' } }); await post({ id: 11, method: 'tools/list' }); await at.listed;
     } finally { for (const fn of cleanups.reverse()) await fn(); }
   });
 
